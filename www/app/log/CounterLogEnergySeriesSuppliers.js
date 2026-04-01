@@ -22,7 +22,14 @@
             });
         }
 
+        // Returned energy is drawn either on top of the usage (above the horizontal axis)
+        // or mirrored below the axis, depending on a user setting.
+        function returnBelowAxis() {
+            return $.myglobals.P1ReturnDisplay === 1;
+        }
+
         return {
+            returnBelowAxis: returnBelowAxis,
             counterDaySeriesSuppliers: counterDaySeriesSuppliers,
             instantAndCounterDaySeriesSuppliers: instantAndCounterDaySeriesSuppliers,
             powerReturnedDaySeriesSuppliers: powerReturnedDaySeriesSuppliers,
@@ -131,7 +138,7 @@
                     id: 'p1DSSEG',
                     dataItemKeys: ['eg'],
                     showWithoutDatapoints: false,
-                    postprocessDatapoints: negateDatapoints,
+                    postprocessDatapoints: returnBelowAxis() ? undefined : negateDatapoints,
                     label: 'K',
                     template: {
                         type: 'area',
@@ -323,6 +330,23 @@
         }
 
         function powerReturnedHourSeriesSuppliers(deviceType) {
+			var series = {
+				type: 'column',
+				name: $.t('Return'),
+				zIndex: 2,
+				tooltip: {
+					valueSuffix: ' ' + chart.valueUnits.energy(chart.valueMultipliers.m1),
+					valueDecimals: 0
+				},
+				pointPlacement: 0,
+				//pointWidth: 10,
+				color: 'rgba(3,252,190,0.8)',
+				yAxis: 0
+			};
+			if (!returnBelowAxis()) {
+				// drawn in front of the usage column: narrower, so both stay visible
+				series.pointPadding = 0.2;
+			}
 			return [
 				counterLogSeriesSupplier.summingSeriesSupplier({
 					id: 'pRHSS',
@@ -330,21 +354,9 @@
                     dataIsValid: function (data) {
                         return data.delivered === true;
                     },
+					postprocessDatapoints: returnBelowAxis() ? negateDatapoints : undefined,
 					label: 'C',
-					series: {
-						type: 'column',
-						name: $.t('Return'),
-						zIndex: 2,
-						tooltip: {
-							valueSuffix: ' ' + chart.valueUnits.energy(chart.valueMultipliers.m1),
-							valueDecimals: 0
-						},
-						pointPadding: 0.2,
-						pointPlacement: 0,
-						//pointWidth: 10,
-						color: 'rgba(3,252,190,0.8)',
-						yAxis: 0
-					}
+					series: series
 				})
             ];
         }
@@ -359,6 +371,8 @@
                         return {
 							type: 'spline',
                             name: $.t('Costs'),
+                            // A line series has no threshold by default, and chart.alignThresholds only aligns axes whose series have one.
+                            threshold: 0,
                             zIndex: 3,
 							tooltip: {
 								valueSuffix: ' ' + $.myglobals.currencysign
@@ -386,7 +400,7 @@
                     },
                     showWithoutDatapoints: false,
                     //convertZeroToNull: true,
-                    postprocessDatapoints: negateDatapoints,
+                    postprocessDatapoints: returnBelowAxis() ? undefined : negateDatapoints,
                     label: 'R',
                     template: {
 						type: 'area',
@@ -421,7 +435,7 @@
                         return data.delivered === true;
                     },
                     showWithoutDatapoints: false,
-                    postprocessDatapoints: negateDatapoints,
+                    postprocessDatapoints: returnBelowAxis() ? undefined : negateDatapoints,
                     label: 'R',
                     template: {
 						type: 'area',
@@ -446,7 +460,7 @@
                         return data.delivered === true;
                     },
                     showWithoutDatapoints: false,
-                    postprocessDatapoints: negateDatapoints,
+                    postprocessDatapoints: returnBelowAxis() ? undefined : negateDatapoints,
                     label: 'S',
                     template: {
 						type: 'area',

@@ -477,6 +477,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 			} else {
 				$.myglobals.PriceResolution = 60;
 			}
+			$.myglobals.P1ReturnDisplay = parseInt($rootScope.config.P1ReturnDisplay) || 0;
 			if (typeof $rootScope.config.CurrencySign != 'undefined') {
 				$.myglobals.currencysign = $rootScope.config.CurrencySign;
 			}
@@ -501,6 +502,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 			DegreeDaysBaseTemperature: 18.0,
 			CoolingDegreeDaysBaseTemperature: 22.0,
 			PriceResolution: 60,
+			P1ReturnDisplay: 0,
 			TempSign: "C",
 			WindScale: 3.600000143051148,
 			WindSign: "km/h",
@@ -542,6 +544,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 						$rootScope.config.DegreeDaysBaseTemperature = data.DegreeDaysBaseTemperature;
 							$rootScope.config.CoolingDegreeDaysBaseTemperature = data.CoolingDegreeDaysBaseTemperature;
 						$rootScope.config.PriceResolution = data.PriceResolution;
+						$rootScope.config.P1ReturnDisplay = data.P1ReturnDisplay;
 						$rootScope.config.EnableTabDashboard = data.result.EnableTabDashboard,
 						$rootScope.config.EnableTabFloorplans = data.result.EnableTabFloorplans;
 						$rootScope.config.EnableTabLights = data.result.EnableTabLights;

@@ -944,6 +944,9 @@ define(['app'], function (app) {
 					if (typeof data.P1DisplayType != 'undefined') {
 						$("#dpricetable #comboP1DisplayType").val(data.P1DisplayType);
 					}
+					if (typeof data.P1ReturnDisplay != 'undefined') {
+						$("#dpricetable #comboP1ReturnDisplay").val(data.P1ReturnDisplay);
+					}
 					if (typeof data.PriceResolution != 'undefined') {
 						$("#dpricetable #comboPriceResolution").val(data.PriceResolution);
 					}

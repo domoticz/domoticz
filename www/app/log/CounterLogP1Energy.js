@@ -16,6 +16,10 @@ define(['app', 'log/Chart', 'log/CounterLogParams', 'log/CounterLogEnergySeriesS
             },
             chartParamsHourTemplate: {
                 highchartTemplate: {
+                    chart: {
+                        // Keeps the zero lines of the energy and price axes at the same height when returned energy is plotted below zero.
+                        alignThresholds: true
+                    },
                     plotOptions: {
                     },
                     tooltip: {
@@ -29,6 +33,10 @@ define(['app', 'log/Chart', 'log/CounterLogParams', 'log/CounterLogEnergySeriesS
             },
             chartParamsMonthYearTemplate: {
                 highchartTemplate: {
+                    chart: {
+                        // Keeps the zero lines of the energy and price axes at the same height when returned energy is plotted below zero.
+                        alignThresholds: true
+                    },
                     plotOptions: {
                         column: {
                             stacking: 'normal',
@@ -75,34 +83,48 @@ define(['app', 'log/Chart', 'log/CounterLogParams', 'log/CounterLogEnergySeriesS
                 );
             },
             yAxesDay: function (deviceType) {
+                var powerAxis = {
+                    title: {
+                        text: $.t('Power') + ' (' + chart.valueUnits.power(chart.valueMultipliers.m1) + ')'
+                    },
+                    opposite: true
+                };
+                if (counterLogEnergySeriesSuppliers.returnBelowAxis()) {
+                    powerAxis.labels = {
+                        formatter: function () {
+                            return Highcharts.numberFormat(Math.abs(this.value), 0);
+                        }
+                    };
+                } else {
+                    powerAxis.min = 0;
+                }
                 return [
                     {
                         title: {
                             text: $.t('Energy') + ' (' + chart.valueUnits.energy(chart.valueMultipliers.m1) + ')'
                         },
                     },
-                    {
-                        title: {
-                            text: $.t('Power') + ' (' + chart.valueUnits.power(chart.valueMultipliers.m1) + ')'
-                        },
-                        min: 0,
-                        opposite: true
-                    }
+                    powerAxis
                 ];
             },
             yAxesHour: function (deviceType) {
-                return [
-                    {
-                        labels: {
-                            formatter: function () {
-                                return Highcharts.numberFormat(this.value, 0);
-                            }
-                        },
-                        title: {
-                            text: $.t('Energy') + ' (' + chart.valueUnits.energy(chart.valueMultipliers.m1) + ')'
-                        },
-						min: 0
+                var returnBelowAxis = counterLogEnergySeriesSuppliers.returnBelowAxis();
+                var energyAxis = {
+                    labels: {
+                        formatter: function () {
+                            // Below the axis, a negative value is returned energy, which reads as a positive amount.
+                            return Highcharts.numberFormat(returnBelowAxis ? Math.abs(this.value) : this.value, 0);
+                        }
                     },
+                    title: {
+                        text: $.t('Energy') + ' (' + chart.valueUnits.energy(chart.valueMultipliers.m1) + ')'
+                    }
+                };
+                if (!returnBelowAxis) {
+                    energyAxis.min = 0;
+                }
+                return [
+                    energyAxis,
                     {
                         title: {
                             text: $.t('Price') + ' (' + $.myglobals.currencysign + ')'

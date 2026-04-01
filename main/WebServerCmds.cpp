@@ -3169,6 +3169,10 @@ namespace http
 			root["CurrencySign"] = m_sql.m_currencysign;
 			root["PriceResolution"] = m_sql.m_PriceResolution.load();
 
+			nValue = 0;
+			m_sql.GetPreferencesVar("P1ReturnDisplay", nValue);
+			root["P1ReturnDisplay"] = nValue; // 0 = returned energy above the horizontal axis, 1 = below
+
 			int iUser = -1;
 			if (!session.username.empty() && (iUser = FindUser(session.username.c_str())) != -1)
 			{
@@ -3895,6 +3899,7 @@ namespace http
 				m_sql.UpdatePreferencesVar("HourIdxElectricityDevice", atoi(request::findValue(&req, "HourIdxElectricityDevice").c_str())); cntSettings++;
 				m_sql.UpdatePreferencesVar("HourIdxGasDevice", atoi(request::findValue(&req, "HourIdxGasDevice").c_str())); cntSettings++;
 				m_sql.UpdatePreferencesVar("P1DisplayType", atoi(request::findValue(&req, "P1DisplayType").c_str())); cntSettings++;
+				m_sql.UpdatePreferencesVar("P1ReturnDisplay", (atoi(request::findValue(&req, "P1ReturnDisplay").c_str()) == 1) ? 1 : 0); cntSettings++;
 			int iPriceResolution = atoi(request::findValue(&req, "PriceResolution").c_str());
 			if (iPriceResolution != 15 && iPriceResolution != 30 && iPriceResolution != 60)
 				iPriceResolution = 60;
@@ -7187,6 +7192,10 @@ namespace http
 				else if (Key == "P1DisplayType")
 				{
 					root["P1DisplayType"] = nValue;
+				}
+				else if (Key == "P1ReturnDisplay")
+				{
+					root["P1ReturnDisplay"] = nValue;
 				}
 				else if (Key == "PriceResolution")
 				{

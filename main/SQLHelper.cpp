@@ -4029,6 +4029,10 @@ bool CSQLHelper::OpenDatabase()
 	{
 		UpdatePreferencesVar("P1DisplayType", 0);
 	}
+	if (!GetPreferencesVar("P1ReturnDisplay", nValue))
+	{
+		UpdatePreferencesVar("P1ReturnDisplay", 0);
+	}
 
 	SetUnitsAndScale();
 
