@@ -26,9 +26,10 @@ DAEMON_ARGS="$DAEMON_ARGS -sslwww 443"
 #DAEMON_ARGS="$DAEMON_ARGS -log /tmp/domoticz.txt"
 #DAEMON_ARGS="$DAEMON_ARGS -syslog"
 #export PYTHONPATH=/home/pi/Domoticz_Python_Env:$PYTHONPATH
-# Set to "yes" to skip the wait for time synchronization on a virtual machine whose
-# hypervisor provides a correct clock at boot (for example a VM with the default RTC setting)
-SKIP_TIMESYNC_WAIT_ON_VM="no"
+# On a virtual machine the hypervisor normally provides a correct clock at boot, so the wait
+# for time synchronization is skipped. Set to "no" to keep waiting on a VM that is started
+# with a deliberately different RTC date (for example QEMU -rtc base=<date>)
+SKIP_TIMESYNC_WAIT_ON_VM="yes"
 
 # Exit if the package is not installed
 [ -x "$DAEMON" ] || exit 0
@@ -60,8 +61,7 @@ do_start()
 	# Script that waits for time synchronisation before starting Domoticz to prevent a crash
 	# on a cold boot when no real time clock is available.
 
-	# Skip the wait on a virtual machine only when SKIP_TIMESYNC_WAIT_ON_VM is set: being a VM
-	# does not prove the clock is correct (the hypervisor can start the VM with any RTC date)
+	# Skip the wait on a virtual machine, unless SKIP_TIMESYNC_WAIT_ON_VM is set to "no"
 	if [ "$SKIP_TIMESYNC_WAIT_ON_VM" = "yes" ] && command -v systemd-detect-virt >/dev/null 2>&1 \
 	    && systemd-detect-virt --quiet --vm; then
 	    printf "Virtual machine detected, clock provided by hypervisor, starting Domoticz...\n"
