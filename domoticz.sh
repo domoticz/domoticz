@@ -57,8 +57,11 @@ do_start()
 	# Script that waits for time synchronisation before starting Domoticz to prevent a crash
 	# on a cold boot when no real time clock is available.
 
+	# Skip the wait on a virtual machine: the hypervisor provides a correct clock at boot
+	if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet --vm; then
+	    printf "Virtual machine detected, clock provided by hypervisor, starting Domoticz...\n"
 	# Check if systemd-timesyncd is enabled and running, otherwise ignore script
-	if systemctl --quiet is-enabled systemd-timesyncd && systemctl --quiet is-active systemd-timesyncd; then
+	elif systemctl --quiet is-enabled systemd-timesyncd && systemctl --quiet is-active systemd-timesyncd; then
 	    # Check if time is already synced, if so start Domoticz immediately
 	    if [ -f "/run/systemd/timesync/synchronized" ]; then
 		printf "Time synchronized, starting Domoticz...\n"
