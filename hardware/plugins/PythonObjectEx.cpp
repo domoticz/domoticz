@@ -404,6 +404,11 @@ namespace Plugins {
 					sprintf(szID, "%04X%04X", pModState->pPlugin->m_HwdID, self->Unit); // Generate a Device ID if one was not supplied
 					DeviceID = &szID[0];
 				}
+				if (!pModState->pPlugin->m_DeviceDict)
+				{
+					PyErr_SetString(PyExc_RuntimeError, "plugin is shutting down");
+					return -1;
+				}
 				self->Parent = PyDict_GetItemString((PyObject *)pModState->pPlugin->m_DeviceDict, DeviceID);
 				if (self->Parent)
 				{
@@ -704,6 +709,11 @@ namespace Plugins {
 						}
 						if (!result.empty())
 						{
+							if (!pModState->pPlugin->m_DeviceDict)
+							{
+								PyErr_SetString(PyExc_RuntimeError, "plugin is shutting down");
+								return nullptr;
+							}
 
 							// Check the parent device is in the plugin dictionary (can happen if this Unit has just been created)
 							if (!PyDict_Contains((PyObject *)pModState->pPlugin->m_DeviceDict, pDevice->DeviceID))

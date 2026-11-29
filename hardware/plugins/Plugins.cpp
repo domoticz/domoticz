@@ -2506,6 +2506,9 @@ namespace Plugins
 
 	void CPlugin::onDeviceAdded(const std::string DeviceID, int Unit)
 	{
+		if (!m_DeviceDict)
+			return;
+
 		PyBorrowedRef pObject;
 		PyBorrowedRef pModule = CPlugin::FindPyModule("DomoticzEx");
 		if (pModule)
@@ -2607,6 +2610,9 @@ namespace Plugins
 
 	void CPlugin::onDeviceModified(const std::string DeviceID, int Unit)
 	{
+		if (!m_DeviceDict)
+			return;
+
 		PyBorrowedRef pObject;
 		PyBorrowedRef pModule = CPlugin::FindPyModule("DomoticzEx");
 		if (pModule)
@@ -2642,6 +2648,9 @@ namespace Plugins
 
 	void CPlugin::onDeviceRemoved(const std::string DeviceID, int Unit)
 	{
+		if (!m_DeviceDict)
+			return;
+
 		PyNewRef pKey = PyLong_FromLong(Unit);
 		PyBorrowedRef pModule = CPlugin::FindPyModule("DomoticzEx");
 		if (pModule)
@@ -3112,11 +3121,17 @@ namespace Plugins
 			// Stop Python
 			Py_XDECREF(m_PyModule);
 			m_PyModule = nullptr;
+
+			// Publish null before freeing each dictionary. The Do_Work thread
+			// may still be dispatching a queued callback while this runs; a
+			// reader then sees either the live pointer or null, never a
+			// dangling one (use-after-free, GitHub issue #7216).
 			Py_XDECREF(m_DeviceDict);
-			if (m_ImageDict)
-				Py_XDECREF(m_ImageDict);
-			if (m_SettingsDict)
-				Py_XDECREF(m_SettingsDict);
+			m_DeviceDict = nullptr;
+			Py_XDECREF(m_ImageDict);
+			m_ImageDict = nullptr;
+			Py_XDECREF(m_SettingsDict);
+			m_SettingsDict = nullptr;
 
 			// Preserve interpreter for potential reuse to avoid C extension crash
 			// (stale pointers after Py_EndInterpreter - GitHub issue #6586).
@@ -3196,9 +3211,6 @@ namespace Plugins
 		}
 
 		m_PyModule = nullptr;
-		m_DeviceDict = nullptr;
-		m_ImageDict = nullptr;
-		m_SettingsDict = nullptr;
 		m_PyInterpreter = nullptr;
 		m_bIsStarted = false;
 
