@@ -13646,7 +13646,9 @@ bool MainWorker::SetSetPointInt(const std::vector<std::string>& sd, const float 
 		else if (pHardware->HwdType == HTYPE_Matter)
 		{
 			CMatter* pGateway = dynamic_cast<CMatter*>(pHardware);
-			pGateway->SetSetpoint(ID4, TempValue);
+			// Matter setpoint id is carried in two bytes: ID3 = high (bridged node), ID4 = low. A node-level
+			// device has ID3 = 0, so this is just the node number; a bridged device is nodeId*256+endpointId.
+			pGateway->SetSetpoint((ID3 << 8) | ID4, TempValue);
 		}
 	}
 	else

@@ -44,6 +44,7 @@ static constexpr int CLUSTER_ON_OFF                    = 6;     // 0x0006
 static constexpr int CLUSTER_LEVEL_CONTROL             = 8;     // 0x0008
 static constexpr int CLUSTER_DESCRIPTION               = 29;    // 0x001D
 static constexpr int CLUSTER_BASIC_INFORMATION         = 40;    // 0x0028
+static constexpr int CLUSTER_BRIDGED_DEVICE_BASIC_INFO = 57;    // 0x0039 (present on each bridged device endpoint)
 static constexpr int CLUSTER_GENERAL_DIAGNOSTICS       = 51;    // 0x0033
 static constexpr int CLUSTER_THREAD_DIAGNOSTICS        = 53;    // 0x0035
 static constexpr int CLUSTER_DOOR_LOCK                 = 257;   // 0x0101
@@ -590,7 +591,12 @@ void CMatter::HandleNode(const Json::Value& nodeData)
 		if (v.isNull()) continue;
 
 		if (endpointIds.count(ep))
+		{
 			ApplyAttributeToState(cluster_id, attr_id, v, node.endpoints[ep]);
+			// A BridgedDeviceBasicInformation cluster marks this endpoint as a device behind a Matter bridge.
+			if (cluster_id == CLUSTER_BRIDGED_DEVICE_BASIC_INFO)
+				node.endpoints[ep].bridged = true;
+		}
 
 		if (ep == 0)
 			ApplyNodeMetadata(cluster_id, attr_id, v, node);
@@ -1305,6 +1311,43 @@ void CMatter::ApplyNodeMetadata(int cluster_id, int attr_id, const Json::Value& 
 }
 
 // Must be called with m_stateMutex already held.
+// Creates or updates the combined environmental device for one domoticzID from the given readings.
+// Temperature, humidity and barometer that belong together are merged into a single Temp / Temp+Hum /
+// Temp+Hum+Baro device (or a Thermostat when a setpoint is present), matching the node-level behaviour.
+void CMatter::_SendEnvironmental(int domoticzID, int battery, bool hasSetpoint, float setpoint_C,
+                                 bool hasTemp, float temp_C, bool hasHum, int hum_pct,
+                                 bool hasBaro, float baro_hPa, const std::string& label)
+{
+	if (hasSetpoint)
+	{
+		// SendThermostatSensor/SendSetPointSensor take 8-bit ID bytes, so the domoticzID is carried in two
+		// bytes (ID3 = high, ID4 = low). A node-level id (<= 255) keeps ID3 = 0 and ID4 = nodeId, so its
+		// DeviceID is unchanged; a bridged id (nodeId*256+endpointId) uses both bytes. SetSetpoint recovers
+		// the full value from (ID3 << 8) | ID4.
+		const uint8_t idHi = (uint8_t)((domoticzID >> 8) & 0xFF);
+		const uint8_t idLo = (uint8_t)(domoticzID & 0xFF);
+		if (hasTemp && hasHum && hasBaro)
+			SendThermostatSensor(0, 0, idHi, idLo, 1, battery, setpoint_C, temp_C, hum_pct, baro_hPa, label);
+		else if (hasTemp && hasHum)
+			SendThermostatSensor(0, 0, idHi, idLo, 1, battery, setpoint_C, temp_C, hum_pct, label);
+		else if (hasTemp)
+			SendThermostatSensor(0, 0, idHi, idLo, 1, battery, setpoint_C, temp_C, label);
+		else
+			SendSetPointSensor(0, 0, idHi, idLo, 1, battery, setpoint_C, label);
+	}
+	else if (hasTemp && hasHum && hasBaro)
+		SendTempHumBaroSensor(domoticzID, battery, temp_C, hum_pct, baro_hPa, 0, label);
+	else if (hasTemp && hasHum)
+		SendTempHumSensor(domoticzID, battery, temp_C, hum_pct, label);
+	else if (hasTemp)
+		SendTempSensor(domoticzID, battery, temp_C, label);
+	else if (hasHum)
+		SendHumiditySensor(domoticzID, battery, hum_pct, label);
+
+	if (hasBaro && !hasTemp)
+		SendPressureSensor(domoticzID, 0, battery, baro_hPa, label);
+}
+
 void CMatter::_DetectAndSendNode(int nodeId)
 {
 	auto nodeIt = m_nodes.find(nodeId);
@@ -1323,48 +1366,59 @@ void CMatter::_DetectAndSendNode(int nodeId)
 
 	node.lastSeen = time(nullptr);
 
-	// Aggregate environmental sensor readings across all endpoints of this node.
-	float setpoint_C = 0;  bool hasSetpoint = false;
-	float temp_C   = 0;  bool hasTemp = false;
-	int   hum_pct  = 0;  bool hasHum  = false;
-	float baro_hPa = 0;  bool hasBaro = false;
-	int   battery  = node.battery_pct;
-	std::string label;
+	int battery = node.battery_pct;
 
+	// A Matter bridge exposes several independent devices as separate endpoints under one node, each
+	// bridged device carrying its own BridgedDeviceBasicInformation cluster. When more than one such
+	// bridged device reports environmental data (for example two temperature sensors behind one hub),
+	// every endpoint with environmental sensors becomes its own device (keyed on nodeId*256+endpointId,
+	// like the non-environmental sensors) instead of being collapsed into one. A single sensor (bridged
+	// or not), a normal accessory, and a composed device whose halves live on child endpoints of one
+	// bridged root all keep the node-level aggregation below unchanged, so their existing device (with
+	// its name, history and notifications) is not re-keyed.
+	int bridgedEnvEndpointCount = 0;
 	for (const auto& kv : node.endpoints)
 	{
 		const auto& s = kv.second;
-		if (!hasTemp && s.hasTemp)  { temp_C   = s.temp_C;   hasTemp = true; }
-		if (!hasHum  && s.hasHum)   { hum_pct  = s.hum_pct;  hasHum  = true; }
-		if (!hasBaro && s.hasBaro)  { baro_hPa = s.baro_hPa; hasBaro = true; }
-		if (!hasSetpoint && s.hasSetpoint) { setpoint_C = s.setpoint_C; hasSetpoint = true; }
-		if (label.empty() && !s.label.empty()) label = s.label;
+		if (s.bridged && (s.hasTemp || s.hasHum || s.hasBaro || s.hasSetpoint))
+			bridgedEnvEndpointCount++;
 	}
 
-	// Aggregated environmental sensors use nodeId as domoticzID (1-255),
-	// giving users a direct mapping: device ID == Matter node number.
-	if (hasSetpoint)
+	if (bridgedEnvEndpointCount <= 1)
 	{
-		if (hasTemp && hasHum && hasBaro)
-			SendThermostatSensor(0, 0, 0, nodeId, 1, battery, setpoint_C, temp_C, hum_pct, baro_hPa, label);
-		else if (hasTemp && hasHum)
-			SendThermostatSensor(0, 0, 0, nodeId, 1, battery, setpoint_C, temp_C, hum_pct, label);
-		else if (hasTemp)
-			SendThermostatSensor(0, 0, 0, nodeId, 1, battery, setpoint_C, temp_C, label);
-		else
-			SendSetPointSensor(0, 0, 0, nodeId, 1, battery, setpoint_C, label);
-	}
-	else if (hasTemp && hasHum && hasBaro)
-		SendTempHumBaroSensor(nodeId, battery, temp_C, hum_pct, baro_hPa, 0, label);
-	else if (hasTemp && hasHum)
-		SendTempHumSensor(nodeId, battery, temp_C, hum_pct, label);
-	else if (hasTemp)
-		SendTempSensor(nodeId, battery, temp_C, label);
-	else if (hasHum)
-		SendHumiditySensor(nodeId, battery, hum_pct, label);
+		// Aggregate environmental sensor readings across all endpoints of this node; a single accessory
+		// may split, for example, temperature and humidity over two endpoints of the same physical device.
+		float setpoint_C = 0;  bool hasSetpoint = false;
+		float temp_C   = 0;  bool hasTemp = false;
+		int   hum_pct  = 0;  bool hasHum  = false;
+		float baro_hPa = 0;  bool hasBaro = false;
+		std::string label;
 
-	if (hasBaro && !hasTemp)
-		SendPressureSensor(nodeId, 0, battery, baro_hPa, label);
+		for (const auto& kv : node.endpoints)
+		{
+			const auto& s = kv.second;
+			if (!hasTemp && s.hasTemp)  { temp_C   = s.temp_C;   hasTemp = true; }
+			if (!hasHum  && s.hasHum)   { hum_pct  = s.hum_pct;  hasHum  = true; }
+			if (!hasBaro && s.hasBaro)  { baro_hPa = s.baro_hPa; hasBaro = true; }
+			if (!hasSetpoint && s.hasSetpoint) { setpoint_C = s.setpoint_C; hasSetpoint = true; }
+			if (label.empty() && !s.label.empty()) label = s.label;
+		}
+
+		// nodeId as domoticzID (1-255) gives users a direct mapping: device ID == Matter node number.
+		_SendEnvironmental(nodeId, battery, hasSetpoint, setpoint_C, hasTemp, temp_C, hasHum, hum_pct, hasBaro, baro_hPa, label);
+	}
+	else
+	{
+		// Bridge: one environmental device per endpoint that reports environmental sensors.
+		for (const auto& kv : node.endpoints)
+		{
+			const auto& s = kv.second;
+			if (!(s.hasTemp || s.hasHum || s.hasBaro || s.hasSetpoint))
+				continue;
+			int domoticzID = nodeId * 256 + kv.first;
+			_SendEnvironmental(domoticzID, battery, s.hasSetpoint, s.setpoint_C, s.hasTemp, s.temp_C, s.hasHum, s.hum_pct, s.hasBaro, s.baro_hPa, s.label);
+		}
+	}
 
 	// Per-endpoint non-environmental sensors (on/off, power, CO2, etc.)
 	for (const auto& kv : node.endpoints)
@@ -1863,9 +1917,16 @@ void CMatter::SetSetpoint(int idx, float value)
 		return;
 	}
 
-	// idx is ID4 from the device record; for setpoint sensors we store nodeId there
-	// (via SendSetPointSensor(0, 0, 0, nodeId, 1, ...))
+	// idx is ID4 from the device record; for a node-level setpoint sensor we store nodeId there
+	// (via SendSetPointSensor(0, 0, 0, nodeId, 1, ...)). For a bridged device the ID is
+	// nodeId*256+endpointId, so decode both and target that endpoint.
 	int nodeId = idx;
+	int targetEndpoint = -1;
+	if (idx > 255)
+	{
+		nodeId = idx / 256;
+		targetEndpoint = idx % 256;
+	}
 
 	// Convert to Celsius if the user has Fahrenheit configured
 	float temp_celsius = value;
@@ -1885,6 +1946,8 @@ void CMatter::SetSetpoint(int idx, float value)
 		}
 		for (const auto& kv : nodeIt->second.endpoints)
 		{
+			if (targetEndpoint >= 0 && kv.first != targetEndpoint)
+				continue;
 			if (kv.second.hasSetpoint)
 			{
 				endpointId = kv.first;

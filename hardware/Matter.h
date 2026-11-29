@@ -27,6 +27,7 @@ private:
 
 	struct EndpointState {
 		std::string label;
+		bool   bridged = false;  // endpoint exposes BridgedDeviceBasicInformation (a device behind a Matter bridge)
 		float  temp_C = 0;   bool hasTemp = false;
 		int    hum_pct    = 0;   bool hasHum       = false;
 		float  baro_hPa   = 0;   bool hasBaro      = false;
@@ -168,6 +169,9 @@ private:
 	void HandleAttributeUpdate(const Json::Value& data);
 	void _DetectAndSend(int nodeId, int endpointId);
 	void _DetectAndSendNode(int nodeId);
+	void _SendEnvironmental(int domoticzID, int battery, bool hasSetpoint, float setpoint_C,
+	                        bool hasTemp, float temp_C, bool hasHum, int hum_pct,
+	                        bool hasBaro, float baro_hPa, const std::string& label);
 	void SendGeneralSwitchInt(int domoticzID, int unit, int battery, int value, int level,
 	                          const std::string& label, _eSwitchType switchType);
 	void _ApplySwitchTypeOnCreate(int domoticzID, int unit, bool wasNew, _eSwitchType switchType);
