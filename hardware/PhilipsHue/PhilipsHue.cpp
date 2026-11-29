@@ -12,6 +12,7 @@
 #include "../../httpclient/HTTPClient.h"
 #include "../../main/json_helper.h"
 #include "../hardwaretypes.h"
+#include <cmath>
 #include <curl/curl.h>
 
 #define HUE_DEFAULT_POLL_INTERVAL 10
@@ -25,6 +26,25 @@
 #define SensorTypeZLLTemperature "ZLLTemperature"
 #define SensorTypeZLLLightLevel "ZLLLightLevel"
 #define SensorTypeGeofence "Geofence"
+
+// Convert a raw Hue light_level value (a log-scale value, not lux) to lux.
+static double HueLightLevelToLux(int lightlevel)
+{
+	if (lightlevel == 0)
+		return 0.00001;
+	return pow(10.0, (double)(lightlevel - 1) / 10000.0);
+}
+
+// The Hue CLIP v2 light_level resource does not carry a "dark" flag. That was a v1 ZLLLightLevel concept
+// the bridge derived from the tholddark config, and it is absent from the v2 API, so a v2 Dusk Sensor would
+// otherwise always report Off. Derive the dusk state from the measured light level instead: treat it as dark
+// below a small lux threshold.
+static constexpr double HUE_DUSK_LUX_THRESHOLD = 3.0;
+
+static bool HueLightLevelIsDark(int lightlevel)
+{
+	return HueLightLevelToLux(lightlevel) < HUE_DUSK_LUX_THRESHOLD;
+}
 
 #define SAFE_TYPE_CHECK(obj, check, fieldname) \
     do { \
@@ -1657,14 +1677,12 @@ bool CPhilipsHue::GetV2Sensors()
 				}
 
 				uint8_t llBattery = GetBatteryForOwner(ownerRid);
-				InsertUpdateSwitch(nodeID, 1, STYPE_Dusk, ll.dark, darkName, llBattery);
+				// Only update the Dusk state when the resource actually reports a light level; without a reading
+				// lightlevel is 0, which would otherwise be treated as dark.
+				if (ll.has_lightlevel)
+					InsertUpdateSwitch(nodeID, 1, STYPE_Dusk, HueLightLevelIsDark(ll.lightlevel), darkName, llBattery);
 
-				double lux = 0.00001;
-				if (ll.lightlevel != 0)
-				{
-					double convertedLightLevel = (double)(ll.lightlevel - 1) / 10000.0;
-					lux = pow(10.0, convertedLightLevel);
-				}
+				double lux = HueLightLevelToLux(ll.lightlevel);
 				SendLuxSensor(nodeID, 0, llBattery, (const float)lux, luxName);
 			}
 
@@ -1724,14 +1742,12 @@ bool CPhilipsHue::GetV2Sensors()
 				}
 
 				uint8_t llBattery = GetBatteryForOwner(ownerRid);
-				InsertUpdateSwitch(nodeID, 1, STYPE_Dusk, gl.dark, darkName, llBattery);
+				// Only update the Dusk state when the resource actually reports a light level; without a reading
+				// lightlevel is 0, which would otherwise be treated as dark.
+				if (gl.has_lightlevel)
+					InsertUpdateSwitch(nodeID, 1, STYPE_Dusk, HueLightLevelIsDark(gl.lightlevel), darkName, llBattery);
 
-				double lux = 0.00001;
-				if (gl.lightlevel != 0)
-				{
-					double convertedLightLevel = (double)(gl.lightlevel - 1) / 10000.0;
-					lux = pow(10.0, convertedLightLevel);
-				}
+				double lux = HueLightLevelToLux(gl.lightlevel);
 				SendLuxSensor(nodeID, 0, llBattery, (const float)lux, luxName);
 			}
 
@@ -1874,12 +1890,7 @@ bool CPhilipsHue::GetSensors(const Json::Value& root)
 			if ((previous_sensor.m_state.m_lightlevel != current_sensor.m_state.m_lightlevel)
 				|| (bNewSensor))
 			{
-				double lux = 0.00001;
-				if (current_sensor.m_state.m_lightlevel != 0)
-				{
-					double convertedLightLevel = (double)(current_sensor.m_state.m_lightlevel - 1) / 10000.0;
-					lux = pow(10.0, convertedLightLevel);
-				}
+				double lux = HueLightLevelToLux(current_sensor.m_state.m_lightlevel);
 				SendLuxSensor(sID, 0, current_sensor.m_config.m_battery, (const float)lux, current_sensor.m_type + " Lux " + current_sensor.m_name);
 			}
 		}
@@ -2202,9 +2213,7 @@ void CPhilipsHue::HandleSSELightLevel(const Json::Value& r)
 		return;
 
 	int lightlevel = lightObj["light_level"].asInt();
-	bool dark = false;
-	if (lightObj.isMember("dark"))
-		dark = lightObj["dark"].asBool();
+	bool dark = HueLightLevelIsDark(lightlevel);
 
 	std::string id_v1;
 	if (r.isMember("id_v1"))
@@ -2234,12 +2243,7 @@ void CPhilipsHue::HandleSSELightLevel(const Json::Value& r)
 	uint8_t llBattery = GetBatteryForOwner(ownerRid);
 	InsertUpdateSwitch(nodeID, 1, STYPE_Dusk, dark, darkName, llBattery);
 
-	double lux = 0.00001;
-	if (lightlevel != 0)
-	{
-		double convertedLightLevel = (double)(lightlevel - 1) / 10000.0;
-		lux = pow(10.0, convertedLightLevel);
-	}
+	double lux = HueLightLevelToLux(lightlevel);
 	SendLuxSensor(nodeID, 0, llBattery, (const float)lux, luxName);
 }
 
@@ -2293,9 +2297,7 @@ void CPhilipsHue::HandleSSEGroupedLightLevel(const Json::Value& r)
 		return;
 
 	int lightlevel = lightObj["light_level"].asInt();
-	bool dark = false;
-	if (lightObj.isMember("dark"))
-		dark = lightObj["dark"].asBool();
+	bool dark = HueLightLevelIsDark(lightlevel);
 
 	int nodeID = NodeIDFromRid(ownerRid) + 6000;
 
@@ -2320,12 +2322,7 @@ void CPhilipsHue::HandleSSEGroupedLightLevel(const Json::Value& r)
 
 	InsertUpdateSwitch(nodeID, 1, STYPE_Dusk, dark, darkName, llBattery);
 
-	double lux = 0.00001;
-	if (lightlevel != 0)
-	{
-		double convertedLightLevel = (double)(lightlevel - 1) / 10000.0;
-		lux = pow(10.0, convertedLightLevel);
-	}
+	double lux = HueLightLevelToLux(lightlevel);
 	SendLuxSensor(nodeID, 0, llBattery, (const float)lux, luxName);
 }
 

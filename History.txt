@@ -92,6 +92,7 @@ Version 2026.xxxx
 - Fixed: OpenWebNet USB, sending a command could deadlock because the receive lock was held while waiting for the reply
 - Fixed: OpenZWave, switches and sensors that report a Byte value are created with their actual state instead of Off
 - Fixed: P1 Meter, with the energy prices from the meter settings, T2 usage was priced at the T1 tariff when the P1 meter is not a P1 USB/LAN hardware (MQTT, a plugin or a virtual device); every counter now uses its own tariff (usage T1/T2, return R1/R2), also in the hourly cost chart, which priced returned energy at the usage tariff (#7185)
+- Fixed: Philips Hue, a V2 (CLIP v2 API) Dusk Sensor always reported Off, so motion-sensor dusk/daylight automations never saw darkness; the v2 light_level resource no longer carries the 'dark' flag that the v1 bridge provided, so the dusk state is now derived from the measured light level (dark below about 3 lux)
 - Fixed: Philips Hue, RGB colors outside the gamut are now clamped to the gamut of the lamp model instead of the default gamut
 - Fixed: Philips Hue, the displayed brightness was rounded up while commands round to the nearest step, so 11% showed as 12% (#7026)
 - Fixed: Python plugins, commands that arrive while a DomoticzEx plugin is still starting no longer log misleading 'Devices dictionary null' errors (#7046)
