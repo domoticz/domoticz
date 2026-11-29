@@ -2048,7 +2048,7 @@ void CNetatmo::GetHomesDataDetails()
 					if(i != 0)
 						stream_homeid << ",";
 					stream_homeid << m_homeid[i];
-					index_homeid = i;
+					index_homeid = static_cast<int>(i);
 				}
 				std::string st_homeid = stream_homeid.str();
 				//Debug(DEBUG_HARDWARE, "Get Homes ID %s", st_homeid.c_str());
