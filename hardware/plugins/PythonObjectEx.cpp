@@ -734,8 +734,11 @@ namespace Plugins {
 								PyBorrowedRef pParent = PyDict_GetItem((PyObject *)pModState->pPlugin->m_DeviceDict, pDevice->DeviceID);
 								if (self->Parent != pParent)
 								{
+									// PyDict_GetItem returns a borrowed reference, so take our own
+									// reference before storing it; dealloc will Py_XDECREF it later.
 									Py_DECREF(self->Parent);
 									self->Parent = pParent;
+									Py_INCREF(self->Parent);
 								}
 							}
 
