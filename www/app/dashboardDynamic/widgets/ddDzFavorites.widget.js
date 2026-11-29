@@ -112,6 +112,14 @@ define([
                     return ctrl.activeCategory === 'weather' && d.Barometer !== undefined;
                 };
 
+                // Devices and scenes have independent id spaces, so a favorite device and a
+                // favorite scene can share an idx. Key the flattened list (and the template
+                // ng-repeat track-by) by kind as well as idx, otherwise one would drop the
+                // other in the dedup below and a plain idx track-by would throw ngRepeat:dupes.
+                ctrl.favKey = function(d) {
+                    return (ctrl.isScene(d) ? 'scene:' : 'dev:') + d.idx;
+                };
+
                 ctrl.activateScene = function(scene, cmd) {
                     $http.get('json.htm', {
                         params: { type: 'command', param: 'switchscene',
@@ -194,6 +202,28 @@ define([
                 }
 
                 function updateActiveDevices() {
+                    // Without the tab strip there is no way to switch category, so show every
+                    // category's devices together instead of only the active (first) one.
+                    // Deduplicate by (kind, idx): a device can match more than one category
+                    // (e.g. a Temp+Humidity+Baro device is both Temperature and Weather), and
+                    // the ng-repeat tracks by the same key, so a repeated entry would otherwise
+                    // throw ngRepeat:dupes and break the whole list.
+                    if (!ctrl.showTabs()) {
+                        var all = [];
+                        var seen = {};
+                        for (var ci = 0; ci < ctrl.categories.length; ci++) {
+                            var catDevices = ctrl.categories[ci].devices;
+                            for (var di = 0; di < catDevices.length; di++) {
+                                var key = ctrl.favKey(catDevices[di]);
+                                if (!seen[key]) {
+                                    seen[key] = true;
+                                    all.push(catDevices[di]);
+                                }
+                            }
+                        }
+                        ctrl.activeDevices = all;
+                        return;
+                    }
                     var cat = null;
                     for (var i = 0; i < ctrl.categories.length; i++) {
                         if (ctrl.categories[i].key === ctrl.activeCategory) {
@@ -209,6 +239,9 @@ define([
                 $scope.$on('device_update', function(e, updated) {
                     var idx = String(updated.idx);
                     for (var i = 0; i < ctrl.categories.length; i++) {
+                        // Scenes have their own id space and their own scene_update handler;
+                        // skip them so a device update with a colliding idx cannot overwrite a scene.
+                        if (ctrl.categories[i].key === 'scenes') { continue; }
                         var devices = ctrl.categories[i].devices;
                         for (var j = 0; j < devices.length; j++) {
                             if (String(devices[j].idx) === idx) {
