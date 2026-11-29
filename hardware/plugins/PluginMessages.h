@@ -266,6 +266,10 @@ static std::string get_utf8_from_ansi(const std::string &utf8, int codepage)
 	protected:
 		void ProcessLocked(CPlugin* pPlugin) override
 		{
+			// Skip if the plugin has stopped: without an interpreter the Python calls below crash.
+			if (!pPlugin->PythonInterpreter())
+				return;
+
 			pPlugin->onDeviceAdded(m_DeviceID, m_Unit);
 
 			if (UpdateEventTarget(pPlugin, m_DeviceID, m_Unit))
@@ -305,6 +309,10 @@ static std::string get_utf8_from_ansi(const std::string &utf8, int codepage)
 	protected:
 		void ProcessLocked(CPlugin* pPlugin) override
 		{
+			// Skip if the plugin has stopped: without an interpreter the Python calls below crash.
+			if (!pPlugin->PythonInterpreter())
+				return;
+
 			pPlugin->onDeviceModified(m_DeviceID, m_Unit);
 
 			if (UpdateEventTarget(pPlugin, m_DeviceID, m_Unit))
@@ -344,6 +352,10 @@ static std::string get_utf8_from_ansi(const std::string &utf8, int codepage)
 	protected:
 	  void ProcessLocked(CPlugin* pPlugin) override
 	  {
+		  // Skip if the plugin has stopped: without an interpreter the Python calls below crash.
+		  if (!pPlugin->PythonInterpreter())
+			  return;
+
 		  if (UpdateEventTarget(pPlugin, m_DeviceID, m_Unit))
 		  {
 			  if (CUnitEx::isInstance(m_Target))
@@ -405,6 +417,10 @@ static std::string get_utf8_from_ansi(const std::string &utf8, int codepage)
 	protected:
 	  void ProcessLocked(CPlugin* pPlugin) override
 	  {
+		  // Skip if the plugin has stopped: without an interpreter the Python calls below crash.
+		  if (!pPlugin->PythonInterpreter())
+			  return;
+
 		  PyNewRef pParams;
 		  if (UpdateEventTarget(pPlugin, m_DeviceID, m_Unit))
 		  {
@@ -475,6 +491,10 @@ static std::string get_utf8_from_ansi(const std::string &utf8, int codepage)
 	protected:
 	  void ProcessLocked(CPlugin* pPlugin) override
 	  {
+		  // Skip if the plugin has stopped: without an interpreter the Python calls below crash.
+		  if (!pPlugin->PythonInterpreter())
+			  return;
+
 		  if (UpdateEventTarget(pPlugin, m_DeviceID, m_Unit))
 		  {
 			  if (CUnitEx::isInstance(m_Target))

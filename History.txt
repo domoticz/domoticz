@@ -95,6 +95,7 @@ Version 2026.xxxx
 - Fixed: Philips Hue, a V2 (CLIP v2 API) Dusk Sensor always reported Off, so motion-sensor dusk/daylight automations never saw darkness; the v2 light_level resource no longer carries the 'dark' flag that the v1 bridge provided, so the dusk state is now derived from the measured light level (dark below about 3 lux)
 - Fixed: Philips Hue, RGB colors outside the gamut are now clamped to the gamut of the lamp model instead of the default gamut
 - Fixed: Philips Hue, the displayed brightness was rounded up while commands round to the nearest step, so 11% showed as 12% (#7026)
+- Fixed: Python plugins, a plugin no longer crashes (SIGSEGV) when it is restarted while a device change is still queued, or when it creates or deletes a device while stopping; the device callbacks and the Device/Unit objects no longer use the device dictionary after the plugin has stopped (#7216)
 - Fixed: Python plugins, commands that arrive while a DomoticzEx plugin is still starting no longer log misleading 'Devices dictionary null' errors (#7046)
 - Fixed: Python plugins, Domoticz.WebSocketSend sent a Python None as the text "None" instead of null
 - Fixed: Python plugins, the Adjustment and Multiplier of a DomoticzEx Unit are now stored on Create() and on Update(UpdateProperties=True); a value set by the plugin was silently dropped
