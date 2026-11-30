@@ -806,10 +806,9 @@ void COpenWebNetTCP::UpdateLegacyActuatorEnergy(const int where, const uint64_t 
 				// row if Domoticz stopped with an energy message still queued.
 				std::vector<std::string> fields;
 				StringSplit(options["OpenWebNetTotalizer1"], "|", fields);
-				uint64_t savedTotal;
-				if (options["OpenWebNetEnergySource"] == "72#1" && fields.size() == 3
-					&& OpenWebNetEnergy::ParseUnsigned(fields[1], savedTotal))
-					total = static_cast<double>(savedTotal);
+				OpenWebNetEnergy::Totalizer savedState;
+				if (options["OpenWebNetEnergySource"] == "72#1" && OpenWebNetEnergy::ReadTotalizerState(fields, savedState))
+					total = static_cast<double>(savedState.total);
 				else if (!GetValueMeter(node, where, nullptr, &total))
 					return;
 			}
@@ -874,9 +873,7 @@ void COpenWebNetTCP::UpdateActuatorEnergy(const int where, const std::vector<std
 			std::vector<std::string> fields;
 			StringSplit(state->second, "|", fields);
 			OpenWebNetEnergy::Totalizer previous;
-			if (fields.size() != 3 || !OpenWebNetEnergy::ParseUnsigned(fields[0], previous.raw)
-				|| !OpenWebNetEnergy::ParseUnsigned(fields[1], previous.total)
-				|| !OpenWebNetEnergy::ParseUnsigned(fields[2], previous.reset)
+			if (!OpenWebNetEnergy::ReadTotalizerState(fields, previous)
 				|| !OpenWebNetEnergy::AdvanceTotalizer(previous, sample))
 				return;
 			hasResetState = true;
@@ -926,7 +923,7 @@ void COpenWebNetTCP::FlushPendingEnergy()
 		{
 			auto options = m_sql.GetDeviceOptions(device[0][0]);
 			const auto &state = pending->second;
-			options["OpenWebNetTotalizer1"] = std::to_string(state.raw) + "|" + std::to_string(state.total) + "|" + std::to_string(state.reset);
+			options["OpenWebNetTotalizer1"] = OpenWebNetEnergy::WriteTotalizerState(state);
 			options["OpenWebNetEnergySource"] = "72#1";
 			if (m_sql.SetDeviceOptions(std::stoull(device[0][0]), options))
 			{
@@ -2513,7 +2510,7 @@ void COpenWebNetTCP::requestEnergyTotalizer()
 		{
 			request.CreateDimensionMsgOpen(whoStr.str(), address, dimensionStr.str());
 			responses.clear();
-			const bool sent = sendCommand(request, responses, probe ? 1 : 0, true);
+			const bool sent = sendCommand(request, responses, probe ? 3 : 0, true);
 			if (probe)
 			{
 				std::lock_guard<std::mutex> lock(readQueueMutex);
