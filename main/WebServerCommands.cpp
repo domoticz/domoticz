@@ -121,6 +121,31 @@ constexpr inline std::array<std::string_view,24> sSwitcherCommands = {
 	"whitelight"
 };
 
+// Commands that take the idx of a device in the "idx" parameter. switchlight is not listed:
+// it makes the share check itself after it has looked the device up.
+constexpr inline std::array<std::string_view,20> sDeviceIdxCommands = {
+	"getsubdevices",
+	"switchmodal",
+	"setcolbrightnessvalue",
+	"setkelvinlevel",
+	"brightnessup",
+	"brightnessdown",
+	"discomodenum",
+	"discomode",
+	"discoup",
+	"discodown",
+	"speedup",
+	"speeduplong",
+	"speeddown",
+	"speedmin",
+	"speedmax",
+	"warmer",
+	"cooler",
+	"fulllight",
+	"nightlight",
+	"whitelight"
+};
+
 constexpr inline uint64_t djb2hash(char const * str, int h = 0)
 {
 	return (!str[h] ? 5381 : (djb2hash(str, h+1)*33) ^ str[h] );
@@ -186,6 +211,15 @@ namespace http
 
 			if (!bFoundAndAllowed)
 				return false;
+
+			// Commands that act on, or list the children of, a device idx supplied by the caller
+			// must respect the devices shared with the user (Setup > Users > Set Devices)
+			if (std::find(sDeviceIdxCommands.begin(), sDeviceIdxCommands.end(), cparam) != sDeviceIdxCommands.end())
+			{
+				const std::string didx = request::findValue(&req, "idx");
+				if (!didx.empty() && !CheckIdxAccess(session, didx))
+					return false;
+			}
 
 			_log.Debug(DEBUG_WEBSERVER, "Valid API WebServerCommand received! (%s) for user (%s) with rights (%d)", cparam.c_str(), Username.c_str(), urights);
 
@@ -407,6 +441,11 @@ namespace http
 					result = m_sql.safe_query("SELECT ID, Name, Type, SubType, Used, SwitchType, Options FROM DeviceStatus ORDER BY Name COLLATE NOCASE ASC");
 					if (!result.empty())
 					{
+						// Same rule as IsIdxForUser, resolved once instead of per row
+						std::set<uint64_t> visibleIdxs;
+						bool bAllVisible = false;
+						if (session.rights != URIGHTS_VIEWER)
+							bAllVisible = GetUserVisibleDevices(session.username, session.rights, visibleIdxs);
 						int ii = 0;
 						for (const auto& sd : result)
 						{
@@ -430,8 +469,7 @@ namespace http
 							}
 							if (bdoAdd)
 							{
-								int idx = atoi(ID.c_str());
-								if (!IsIdxForUser(&session, idx))
+								if (!bAllVisible && (visibleIdxs.find(std::strtoull(ID.c_str(), nullptr, 10)) == visibleIdxs.end()))
 									continue;
 								root["result"][ii]["idx"] = ID;
 								root["result"][ii]["Name"] = Name;
@@ -3102,6 +3140,12 @@ namespace http
 							root["message"] = "One or more expected values are empty!";
 							return false;
 						}
+						// "at:<id>" is the session name of access tokens, a user must not look like one
+						if (username.compare(0, 3, "at:") == 0)
+						{
+							root["message"] = "A user name cannot start with \"at:\"!";
+							return false;
+						}
 						if (rights != URIGHTS_ADMIN)
 						{
 							if (!FindAdminUser())
@@ -3473,6 +3517,10 @@ namespace http
 					_log.Debug(DEBUG_WEBSERVER, "CWebServer::HandleCommand() : switchlight idx:%s switchcmd:%s level:%s", idx.c_str(), switchcmd.c_str(), level.c_str());
 					std::string passcode = request::findValue(&req, "passcode");
 					if ((idx.empty()) || (switchcmd.empty()) || ((switchcmd == "Set Level") && (level.empty())))
+						return false;
+					// The protection lookup below, the share check and the switch itself must all
+					// resolve the same device, which a value like "1e1" would not guarantee
+					if (idx.find_first_not_of("0123456789") != std::string::npos)
 						return false;
 
 					result = m_sql.safe_query("SELECT [Protected],[Name] FROM DeviceStatus WHERE (ID = '%q')", idx.c_str());

@@ -463,6 +463,15 @@ namespace http
 			RegisterCommandCode("bleboxautosearchingnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_BleBoxAutoSearchingNodes(session, req, root); }, URIGHTS_ADMIN);
 			RegisterCommandCode("bleboxupdatefirmware", [this](auto&& session, auto&& req, auto&& root) { Cmd_BleBoxUpdateFirmware(session, req, root); }, URIGHTS_ADMIN);
 
+			RegisterCommandCode("shellygetnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyGetNodes(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyaddnode", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyAddNode(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyremovenode", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyRemoveNode(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyrenamenode", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyRenameNode(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyclearnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyClearNodes(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyscan", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyScan(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyscanstatus", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyScanStatus(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyscancancel", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyScanCancel(session, req, root); }, URIGHTS_ADMIN);
+
 			RegisterCommandCode("lmssetmode", [this](auto&& session, auto&& req, auto&& root) { Cmd_LMSSetMode(session, req, root); }, URIGHTS_ADMIN);
 			RegisterCommandCode("lmsgetnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_LMSGetNodes(session, req, root); }, URIGHTS_ADMIN);
 			RegisterCommandCode("lmsgetplaylists", [this](auto&& session, auto&& req, auto&& root) { Cmd_LMSGetPlaylists(session, req, root); }, URIGHTS_SWITCHER);
@@ -864,16 +873,113 @@ namespace http
 			if (pSession->rights == 0)
 				return false; // viewer
 			// User
-			int iUser = FindUser(pSession->username.c_str());
-			if ((iUser < 0) || (iUser >= (int)m_users.size()))
+			if (Idx < 0)
 				return false;
+			return IsDeviceVisibleToUser(pSession->username, pSession->rights, static_cast<uint64_t>(Idx));
+		}
 
-			if (m_users[iUser].TotSensors == 0)
-				return true; // all sensors
+		bool CWebServer::CheckIdxAccess(WebEmSession& session, const uint64_t Idx)
+		{
+			if (IsDeviceVisibleToUser(session.username, session.rights, Idx))
+				return true;
+			session.reply_status = reply::forbidden;
+			return false;
+		}
 
+		bool CWebServer::CheckIdxAccess(WebEmSession& session, const std::string& Idx)
+		{
+			if (session.rights == URIGHTS_ADMIN)
+				return true;
+			// The handler parses the same string afterwards, so accept digits only: a value
+			// that parses differently here than there must not slip past the share check.
+			if (Idx.empty() || (Idx.size() > 18) || (Idx.find_first_not_of("0123456789") != std::string::npos))
+			{
+				session.reply_status = reply::forbidden;
+				return false;
+			}
+			return CheckIdxAccess(session, static_cast<uint64_t>(std::strtoull(Idx.c_str(), nullptr, 10)));
+		}
+
+		// Resolves the account whose device shares apply to a session user. Reads the database instead of
+		// m_users: that cache belongs to one web server, is only reloaded by the server that handled a user
+		// or share change, and is not locked against callers on other threads.
+		// Returns false when the user is unknown, inactive or an expired/removed access token (fail closed).
+		// Access tokens have no device shares, so bAllVisible is set for a valid token (as for GetJSonDevices).
+		bool CWebServer::ResolveSharedDevicesUser(const std::string& username, unsigned long& userID, bool& bAllVisible)
+		{
+			userID = 0;
+			bAllVisible = false;
+			if (username.empty())
+				return false;
+			if ((username.size() > 3) && (username.compare(0, 3, "at:") == 0))
+			{
+				// Only the "at:<digits>" form the token generator writes
+				if (username.find_first_not_of("0123456789", 3) != std::string::npos)
+					return false;
+				char* pEnd = nullptr;
+				const unsigned long tokenID = std::strtoul(username.c_str() + 3, &pEnd, 10);
+				if ((pEnd == nullptr) || (*pEnd != '\0'))
+					return false;
+				CSQLHelper::_tAccessToken at;
+				if (!m_sql.GetAccessToken(tokenID, at))
+					return false;
+				if ((at.Expiry != 0) && (at.Expiry < time(nullptr)))
+					return false;
+				bAllVisible = true;
+				return true;
+			}
+			// Compare decoded names, the same way LoadUsers reads them
+			std::vector<std::vector<std::string>> result = m_sql.safe_query("SELECT ID, Username FROM Users WHERE (Active == 1)");
+			for (const auto& sd : result)
+			{
+				if (base64_decode(sd[1]) == username)
+				{
+					userID = std::strtoul(sd[0].c_str(), nullptr, 10);
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool CWebServer::GetUserVisibleDevices(const std::string& username, const _eUserRights rights, std::set<uint64_t>& visibleIdxs)
+		{
+			visibleIdxs.clear();
+			if (rights == URIGHTS_ADMIN)
+				return true;
+			unsigned long userID = 0;
+			bool bAllVisible = false;
+			if (!ResolveSharedDevicesUser(username, userID, bAllVisible))
+				return false;
+			if (bAllVisible)
+				return true;
+
+			// Read the shares from the database, not the cached TotSensors (see ResolveSharedDevicesUser)
 			std::vector<std::vector<std::string>> result =
-				m_sql.safe_query("SELECT DeviceRowID FROM SharedDevices WHERE (SharedUserID == '%d') AND (DeviceRowID == '%d')", m_users[iUser].ID, Idx);
-			return (!result.empty());
+				m_sql.safe_query("SELECT DeviceRowID FROM SharedDevices WHERE (SharedUserID == %lu)", userID);
+			if (result.empty())
+				return true; // nothing shared means every device
+			for (const auto& sd : result)
+				visibleIdxs.insert(std::strtoull(sd[0].c_str(), nullptr, 10));
+			return false;
+		}
+
+		bool CWebServer::IsDeviceVisibleToUser(const std::string& username, const _eUserRights rights, const uint64_t idx)
+		{
+			if (rights == URIGHTS_ADMIN)
+				return true;
+			unsigned long userID = 0;
+			bool bAllVisible = false;
+			if (!ResolveSharedDevicesUser(username, userID, bAllVisible))
+				return false;
+			if (bAllVisible)
+				return true;
+
+			// Read the shares from the database, see GetUserVisibleDevices
+			std::vector<std::vector<std::string>> result =
+				m_sql.safe_query("SELECT COUNT(*), SUM(DeviceRowID == %" PRIu64 ") FROM SharedDevices WHERE (SharedUserID == %lu)", idx, userID);
+			if (result.empty() || (std::stoi(result[0][0]) == 0))
+				return true; // nothing shared means every device
+			return (std::atoi(result[0][1].c_str()) > 0);
 		}
 
 		void CWebServer::LoadUsers()
@@ -1289,24 +1395,34 @@ namespace http
 				}
 			}
 
-			char szOrderBy[50];
+			// Reject SQL injection: rowid is used as an integer id list (IN (...)), hardwareid/planID/floorID
+			// as a single integer id, and order as a column name. Anything else is not a valid request.
+			if ((!rowid.empty() && rowid.find_first_not_of("0123456789,") != std::string::npos)
+				|| (!hardwareid.empty() && hardwareid.find_first_not_of("0123456789") != std::string::npos)
+				|| (!planID.empty() && planID.find_first_not_of("0123456789") != std::string::npos)
+				|| (!floorID.empty() && floorID.find_first_not_of("0123456789") != std::string::npos))
+			{
+				return;
+			}
+
+			std::string szOrderBy;
 			std::string szQuery;
 			bool isAlpha = true;
 			const std::string orderBy = order;
 			for (char i : orderBy)
 			{
-				if (!isalpha(i))
+				if (!isalpha(static_cast<unsigned char>(i)))
 				{
 					isAlpha = false;
 				}
 			}
 			if (order.empty() || (!isAlpha))
 			{
-				strcpy(szOrderBy, "A.[Order],A.LastUpdate DESC");
+				szOrderBy = "A.[Order],A.LastUpdate DESC";
 			}
 			else
 			{
-				sprintf(szOrderBy, "A.[Order],A.%s ASC", order.c_str());
+				szOrderBy = "A.[Order],A." + order + " ASC";
 			}
 
 			unsigned char tempsign = m_sql.m_tempsign[0];
@@ -1488,8 +1604,9 @@ namespace http
 						" A.LastLevel, A.CustomImage, A.StrParam1, A.StrParam2,"
 						" A.Protected, IFNULL(B.XOffset,0), IFNULL(B.YOffset,0), IFNULL(B.PlanID,0), A.Description,"
 						" A.Options, A.Color, A.Icon "
-						"FROM DeviceStatus A LEFT OUTER JOIN DeviceToPlansMap as B ON (B.DeviceRowID==a.ID) "
-						"WHERE (A.ID IN (%q))",
+						"FROM DeviceStatus A LEFT OUTER JOIN DeviceToPlansMap as B ON (B.DeviceRowID==a.ID) AND (B.DevSceneType==0) "
+						"WHERE (A.ID IN (%q))"
+						" ORDER BY A.ID",
 						rowid.c_str());
 				}
 				else if ((!planID.empty()) && (planID != "0"))
@@ -1544,10 +1661,10 @@ namespace http
 					}
 
 					if (order.empty() || (!isAlpha))
-						strcpy(szOrderBy, "A.[Order],A.LastUpdate DESC");
+						szOrderBy = "A.[Order],A.LastUpdate DESC";
 					else
 					{
-						sprintf(szOrderBy, "A.[Order],A.%s ASC", order.c_str());
+						szOrderBy = "A.[Order],A." + order + " ASC";
 					}
 					//_log.Log(LOG_STATUS, "Getting all devices: order by %s", szOrderBy);
 					if (!hardwareid.empty())
@@ -1599,12 +1716,14 @@ namespace http
 						" A.SwitchType, A.HardwareID, A.AddjValue,"
 						" A.AddjMulti, A.AddjValue2, A.AddjMulti2,"
 						" A.LastLevel, A.CustomImage, A.StrParam1,"
-						" A.StrParam2, A.Protected, 0 as XOffset,"
-						" 0 as YOffset, 0 as PlanID, A.Description,"
+						" A.StrParam2, A.Protected, IFNULL(C.XOffset,0),"
+						" IFNULL(C.YOffset,0), IFNULL(C.PlanID,0), A.Description,"
 						" A.Options, A.Color, A.Icon "
 						"FROM DeviceStatus as A, SharedDevices as B "
-						"WHERE (B.DeviceRowID==a.ID)"
-						" AND (B.SharedUserID==%lu) AND (A.ID IN (%q))",
+						"LEFT OUTER JOIN DeviceToPlansMap as C ON (C.DeviceRowID==A.ID) AND (C.DevSceneType==0) "
+						"WHERE (B.DeviceRowID==A.ID)"
+						" AND (B.SharedUserID==%lu) AND (A.ID IN (%q))"
+						" ORDER BY A.ID",
 						m_users[iUser].ID, rowid.c_str());
 				}
 				else if ((!planID.empty()) && (planID != "0"))
@@ -1662,11 +1781,11 @@ namespace http
 
 					if (order.empty() || (!isAlpha))
 					{
-						strcpy(szOrderBy, "B.[Order],A.LastUpdate DESC");
+						szOrderBy = "B.[Order],A.LastUpdate DESC";
 					}
 					else
 					{
-						sprintf(szOrderBy, "B.[Order],A.%s ASC", order.c_str());
+						szOrderBy = "B.[Order],A." + order + " ASC";
 					}
 					// _log.Log(LOG_STATUS, "Getting all devices for user %lu", m_users[iUser].ID);
 					szQuery = ("SELECT A.ID, A.DeviceID, A.Unit, A.Name, A.Used,"
@@ -4274,8 +4393,10 @@ namespace http
 		{
 			std::string queryString;
 			queryString.append("SELECT strftime('%Y', Date) as y,");
-			if ((sgroupby == "month") || (sgroupby == "year"))
+			if (sgroupby == "month")
 				queryString.append("strftime('%m', Date) as m");
+			else if (sgroupby == "year")
+				queryString.append("'' as m"); //one row per year, the value stays in the third column
 			else if (sgroupby == "quarter")
 				queryString.append("case when cast(strftime('%m', Date) as integer) between 1 and 3 then 'Q1' when cast(strftime('%m', Date) as integer) between 4 and 6 then 'Q2' when cast(strftime('%m', Date) as integer) between 7 and 9 then 'Q3' else 'Q4' end as Q");
 
@@ -4296,11 +4417,12 @@ namespace http
 			queryString.append(" as s FROM " + dbasetable + " WHERE DeviceRowID == " + std::to_string(deviceidx));
 			if (dfield == "Barometer")
 				queryString.append(" AND " + dfield + " > 0");
-			queryString.append(" GROUP BY strftime('%Y', Date), ");
-			if ((sgroupby == "month") || (sgroupby == "year"))
-				queryString.append("strftime('%m', Date)");
+			queryString.append(" GROUP BY strftime('%Y', Date)");
+			if (sgroupby == "month")
+				queryString.append(", strftime('%m', Date)");
 			else if (sgroupby == "quarter")
-				queryString.append("case when cast(strftime('%m', Date) as integer) between 1 and 3 then 'Q1' when cast(strftime('%m', Date) as integer) between 4 and 6 then 'Q2' when cast(strftime('%m', Date) as integer) between 7 and 9 then 'Q3' else 'Q4' end");
+				queryString.append(", case when cast(strftime('%m', Date) as integer) between 1 and 3 then 'Q1' when cast(strftime('%m', Date) as integer) between 4 and 6 then 'Q2' when cast(strftime('%m', Date) as integer) between 7 and 9 then 'Q3' else 'Q4' end");
+			queryString.append(" ORDER BY 1, 2"); //the trend compares with the previous year
 			auto result = m_sql.unsafe_query(queryString.c_str());
 
 			int firstYearCounting = 0;

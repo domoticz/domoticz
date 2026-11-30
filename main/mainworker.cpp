@@ -123,6 +123,7 @@
 #include "../hardware/DenkoviTCPDevices.h"
 #include "../hardware/AccuWeather.h"
 #include "../hardware/BleBox.h"
+#include "../hardware/Shelly.h"
 #include "../hardware/Ec3kMeterTCP.h"
 #include "../hardware/OpenWeatherMap.h"
 #include "../hardware/Daikin.h"
@@ -148,6 +149,7 @@
 #include "../hardware/EnphaseAPI.h"
 #include "../hardware/eHouseTCP.h"
 #include "../hardware/EcoCompteur.h"
+
 #include "../hardware/Honeywell.h"
 #include "../hardware/TTNMQTT.h"
 #include "../hardware/Buienradar.h"
@@ -181,6 +183,9 @@
 #include "mainstructs.h"
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
+
+// Verified when the user has asked for that in the settings
+static const HTTPClient::CloudHosts s_CloudHosts{ "domoticz.com" };
 
 #ifdef _DEBUG
 //#define PARSE_RFXCOM_DEVICE_LOG
@@ -1115,6 +1120,21 @@ bool MainWorker::AddHardwareFromParams(
 		}
 		break;
 
+	case HTYPE_Shelly:
+		{
+			// Optional Gen1 CoIoT push, kept in existing columns: Port = UDP listen port (0 = off, REST polling only),
+			// Address = this host as the Shelly devices see it (empty = devices are not configured), Mode2 = update
+			// period in seconds, Mode3 = port written to the device when it differs from the listen port (0 = same).
+			ShellyCoiotOptions coiot;
+			coiot.enabled = (Port != 0);
+			coiot.listenPort = Port;
+			coiot.peerHost = Address;
+			coiot.peerPort = (Mode3 > 0 && Mode3 <= 65535) ? Mode3 : 0;
+			coiot.updatePeriodSec = ShellyClampCoiotPeriod(Mode2);
+			pHardware = new CShelly(ID, Username, Password, Mode1, coiot);
+		}
+		break;
+
 	}
 
 	if (pHardware)
@@ -1154,10 +1174,8 @@ bool MainWorker::Start()
 	GetSunSettings();
 	GetAvailableWebThemes();
 #ifdef ENABLE_PYTHON
-	if (m_sql.m_bEnableEventSystem)
-	{
-		m_pluginsystem.StartPluginSystem();
-	}
+	// Python plugins do not depend on the event system setting, always start the plugin system
+	m_pluginsystem.StartPluginSystem();
 #endif
 	AddAllDomoticzHardware();
 	m_fibaropush.Start();
@@ -1196,6 +1214,9 @@ bool MainWorker::Start()
 	{
 		m_webservers.SetAllowPlainBasicAuth(static_cast<bool>(nValue));
 	}
+	nValue = 0;
+	m_sql.GetPreferencesVar("VerifyCloudCertificates", nValue);
+	HTTPClient::SetVerifyCloudHosts(nValue != 0);
 	std::string sValue;
 	if (m_sql.GetPreferencesVar("WebTheme", sValue))
 	{
@@ -13625,7 +13646,9 @@ bool MainWorker::SetSetPointInt(const std::vector<std::string>& sd, const float 
 		else if (pHardware->HwdType == HTYPE_Matter)
 		{
 			CMatter* pGateway = dynamic_cast<CMatter*>(pHardware);
-			pGateway->SetSetpoint(ID4, TempValue);
+			// Matter setpoint id is carried in two bytes: ID3 = high (bridged node), ID4 = low. A node-level
+			// device has ID3 = 0, so this is just the node number; a bridged device is nodeId*256+endpointId.
+			pGateway->SetSetpoint((ID3 << 8) | ID4, TempValue);
 		}
 	}
 	else
@@ -14937,7 +14960,7 @@ void MainWorker::HandleHourPrice()
 							float AddjValue2 = std::stof(result[0][5]);
 							if (AddjValue2 == 0)
 								AddjValue2 = 1;
-							fHourPriceG = static_cast<float>(atof(strarray[1].c_str())) / AddjValue2;
+							fHourPriceE = static_cast<float>(atof(strarray[1].c_str())) / AddjValue2;
 						}
 					}
 				}

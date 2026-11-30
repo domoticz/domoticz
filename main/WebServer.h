@@ -1,5 +1,6 @@
 #pragma once
 
+#include <set>
 #include <string>
 #include <libwebem/cWebem.h>
 #include <libwebem/request.h>
@@ -117,6 +118,15 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 			    const std::string &floorID, bool bDisplayHidden, bool bDisplayDisabled, bool bFetchFavorites, time_t LastUpdate, const std::string &username,
 			    const std::string &hardwareid = ""); // OTO
 
+	// Device visibility for callers that only know a username and rights (the MCP server).
+	// Admins see every device. Any other user sees every device when nothing is shared with
+	// them, otherwise only the shared devices. A non-admin with an empty or unknown username
+	// sees nothing. Returns true when every device is visible; otherwise visibleIdxs holds
+	// the visible device idxs (possibly none).
+	bool GetUserVisibleDevices(const std::string &username, _eUserRights rights, std::set<uint64_t> &visibleIdxs);
+	bool IsDeviceVisibleToUser(const std::string &username, _eUserRights rights, uint64_t idx);
+	bool ResolveSharedDevicesUser(const std::string &username, unsigned long &userID, bool &bAllVisible);
+
 	// SessionStore interface
 	WebEmStoredSession GetSession(const std::string &sessionId) override;
 	void StoreSession(const WebEmStoredSession & session) override;
@@ -133,6 +143,12 @@ private:
 	bool HandleCommandParam(const std::string &cparam, WebEmSession & session, const request& req, Json::Value &root);
 
 	bool IsIdxForUser(const WebEmSession *pSession, int Idx);
+	// Device share check for handlers that take a device idx: admins pass, every other user
+	// needs the device to be visible to them (Setup > Users > Set Devices). Viewers are
+	// limited to their shared devices instead of being refused. The string form fails
+	// closed for anything but digits. On failure the reply status is set to forbidden.
+	bool CheckIdxAccess(WebEmSession &session, uint64_t Idx);
+	bool CheckIdxAccess(WebEmSession &session, const std::string &Idx);
 
 	//OAuth2/OIDC support functions
 	std::string GenerateOAuth2RefreshToken(const std::string &username, const int refreshexptime);
@@ -347,6 +363,15 @@ private:
 	void Cmd_BleBoxClearNodes(WebEmSession & session, const request& req, Json::Value &root);
 	void Cmd_BleBoxAutoSearchingNodes(WebEmSession & session, const request& req, Json::Value &root);
 	void Cmd_BleBoxUpdateFirmware(WebEmSession & session, const request& req, Json::Value &root);
+
+	void Cmd_ShellyGetNodes(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyAddNode(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyRemoveNode(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyRenameNode(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyClearNodes(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyScan(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyScanStatus(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyScanCancel(WebEmSession & session, const request& req, Json::Value &root);
 
 	void Cmd_GetTimerPlans(WebEmSession & session, const request& req, Json::Value &root);
 	void Cmd_AddTimerPlan(WebEmSession & session, const request& req, Json::Value &root);

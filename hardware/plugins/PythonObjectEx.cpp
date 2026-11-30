@@ -404,6 +404,14 @@ namespace Plugins {
 					sprintf(szID, "%04X%04X", pModState->pPlugin->m_HwdID, self->Unit); // Generate a Device ID if one was not supplied
 					DeviceID = &szID[0];
 				}
+				if (!pModState->pPlugin->m_DeviceDict)
+				{
+					// Match the other error paths in this tp_init: log and return 0. The codebase
+					// loads Python dynamically and the shim does not expose PyExc_* data symbols,
+					// so raising a Python exception here is not possible.
+					_log.Log(LOG_ERROR, "(%s) Device dictionary unavailable, plugin is stopping.", __func__);
+					return 0;
+				}
 				self->Parent = PyDict_GetItemString((PyObject *)pModState->pPlugin->m_DeviceDict, DeviceID);
 				if (self->Parent)
 				{
@@ -705,6 +713,12 @@ namespace Plugins {
 						if (!result.empty())
 						{
 
+							if (!pModState->pPlugin->m_DeviceDict)
+							{
+								pModState->pPlugin->Log(LOG_ERROR, "(%s) device dictionary unavailable, plugin is stopping.", pModState->pPlugin->m_PluginKey.c_str());
+								Py_RETURN_NONE;
+							}
+
 							// Check the parent device is in the plugin dictionary (can happen if this Unit has just been created)
 							if (!PyDict_Contains((PyObject *)pModState->pPlugin->m_DeviceDict, pDevice->DeviceID))
 							{
@@ -720,8 +734,11 @@ namespace Plugins {
 								PyBorrowedRef pParent = PyDict_GetItem((PyObject *)pModState->pPlugin->m_DeviceDict, pDevice->DeviceID);
 								if (self->Parent != pParent)
 								{
+									// PyDict_GetItem returns a borrowed reference, so take our own
+									// reference before storing it; dealloc will Py_XDECREF it later.
 									Py_DECREF(self->Parent);
 									self->Parent = pParent;
+									Py_INCREF(self->Parent);
 								}
 							}
 

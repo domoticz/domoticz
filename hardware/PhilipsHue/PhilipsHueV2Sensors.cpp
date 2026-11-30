@@ -695,9 +695,10 @@ bool CPhilipsHueV2Sensors::parseLightLevelJson(const Json::Value& root)
 		{
 			const auto& light = item["light"];
 			if (light.isMember("light_level"))
+			{
 				ll.lightlevel = light["light_level"].asInt();
-			if (light.isMember("dark"))
-				ll.dark = light["dark"].asBool();
+				ll.has_lightlevel = true;
+			}
 			if (light.isMember("light_level_report") && light["light_level_report"].isObject())
 			{
 				if (light["light_level_report"].isMember("changed"))
@@ -760,9 +761,10 @@ bool CPhilipsHueV2Sensors::parseGroupedLightLevelJson(const Json::Value& root)
 		{
 			const auto& light = item["light"];
 			if (light.isMember("light_level"))
+			{
 				ll.lightlevel = light["light_level"].asInt();
-			if (light.isMember("dark"))
-				ll.dark = light["dark"].asBool();
+				ll.has_lightlevel = true;
+			}
 			if (light.isMember("light_level_report") && light["light_level_report"].isObject())
 				if (light["light_level_report"].isMember("changed"))
 					ll.lightlevel_changed = light["light_level_report"]["changed"].asString();

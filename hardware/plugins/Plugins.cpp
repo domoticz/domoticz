@@ -2506,6 +2506,11 @@ namespace Plugins
 
 	void CPlugin::onDeviceAdded(const std::string DeviceID, int Unit)
 	{
+		// Guard against a message queued from another thread arriving after the plugin has
+		// stopped (interpreter and device dictionary nulled), or before it is initialised.
+		if (!m_PyInterpreter || !m_DeviceDict)
+			return;
+
 		PyBorrowedRef pObject;
 		PyBorrowedRef pModule = CPlugin::FindPyModule("DomoticzEx");
 		if (pModule)
@@ -2607,6 +2612,12 @@ namespace Plugins
 
 	void CPlugin::onDeviceModified(const std::string DeviceID, int Unit)
 	{
+		// The plugin may be stopping (or not yet initialised): the interpreter and the device
+		// dictionary are then null. A message still queued from another thread must not touch
+		// them, otherwise it dereferences freed memory and crashes on plugin restart.
+		if (!m_PyInterpreter || !m_DeviceDict)
+			return;
+
 		PyBorrowedRef pObject;
 		PyBorrowedRef pModule = CPlugin::FindPyModule("DomoticzEx");
 		if (pModule)
@@ -2642,6 +2653,11 @@ namespace Plugins
 
 	void CPlugin::onDeviceRemoved(const std::string DeviceID, int Unit)
 	{
+		// Guard against a message queued from another thread arriving after the plugin has
+		// stopped (interpreter and device dictionary nulled), or before it is initialised.
+		if (!m_PyInterpreter || !m_DeviceDict)
+			return;
+
 		PyNewRef pKey = PyLong_FromLong(Unit);
 		PyBorrowedRef pModule = CPlugin::FindPyModule("DomoticzEx");
 		if (pModule)
@@ -3109,10 +3125,16 @@ namespace Plugins
 
 			LogInterpreterState("post-cleanup");
 
-			// Stop Python
-			Py_XDECREF(m_PyModule);
+			// Stop Python. Null each pointer before releasing it, so Python code still
+			// running under the GIL (module teardown here, or a plugin thread that outlived
+			// the shutdown wait and re-acquires the GIL after PyEval_SaveThread below) sees
+			// null instead of a freed object.
+			auto *pModule = m_PyModule;
 			m_PyModule = nullptr;
-			Py_XDECREF(m_DeviceDict);
+			Py_XDECREF(pModule);
+			auto *pDeviceDict = m_DeviceDict;
+			m_DeviceDict = nullptr;
+			Py_XDECREF(pDeviceDict);
 			if (m_ImageDict)
 				Py_XDECREF(m_ImageDict);
 			if (m_SettingsDict)
