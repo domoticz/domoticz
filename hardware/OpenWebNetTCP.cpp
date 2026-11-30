@@ -2507,7 +2507,7 @@ void COpenWebNetTCP::requestEnergyTotalizer()
 		{
 			request.CreateDimensionMsgOpen(whoStr.str(), address, dimensionStr.str());
 			responses.clear();
-			const bool sent = sendCommand(request, responses, probe ? 1 : 0, true);
+			const bool sent = sendCommand(request, responses, probe ? 3 : 0, true);
 			if (probe)
 			{
 				std::lock_guard<std::mutex> lock(readQueueMutex);

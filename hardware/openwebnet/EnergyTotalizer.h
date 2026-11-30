@@ -70,7 +70,8 @@ struct Totalizer
  * @param values Energy in Wh followed by reset day, month, year, hour and minute.
  * @param sample Receives the raw total and minute-resolution reset key on success.
  * @return False for malformed fields, overflow or an invalid day within a month.
- * Day and month must be nonzero. Failure leaves sample unchanged.
+ * An entirely zero reset timestamp denotes unknown metadata. Other dates require
+ * nonzero day and month. Failure leaves sample unchanged.
  */
 inline bool ReadTotalizer(const std::vector<std::string> &values, Totalizer &sample)
 {
@@ -80,6 +81,12 @@ inline bool ReadTotalizer(const std::vector<std::string> &values, Totalizer &sam
 	for (size_t i = 0; i < 6; ++i)
 		if (!ParseUnsigned(values[i], fields[i]))
 			return false;
+	if (fields[1] == 0 && fields[2] == 0 && fields[3] == 0 && fields[4] == 0 && fields[5] == 0)
+	{
+		sample.raw = sample.total = fields[0];
+		sample.reset = 0;
+		return true;
+	}
 	if (fields[1] == 0 || fields[2] == 0 || fields[2] > 12 || fields[3] > 9999 || fields[4] > 23 || fields[5] > 59)
 		return false;
 	const uint64_t year = fields[3];
@@ -97,7 +104,9 @@ inline bool ReadTotalizer(const std::vector<std::string> &values, Totalizer &sam
  * @brief Accumulate consumption across changes in the reported reset timestamp.
  * @param previous Last accepted raw counter, logical total and reset key.
  * @param sample New reading; its logical total is updated only on success.
- * @return False for older reset keys, same-key counter regressions or overflow.
+ * @return False for older known reset keys, unconfirmed counter regressions or overflow.
+ * When either reset timestamp is unknown, count only nonnegative raw deltas and
+ * retain the last known reset key. Learning a timestamp does not itself imply a reset.
  * Duplicate readings add nothing. Resets within one minute cannot be distinguished
  * reliably from delayed readings because the protocol provides no finer reset key.
  */
@@ -105,12 +114,17 @@ inline bool AdvanceTotalizer(const Totalizer &previous, Totalizer &sample)
 {
 	// Ignore delayed packets from before a reset, and regressing readings
 	// with an unchanged reset date. Neither should create consumption.
-	if (sample.reset < previous.reset || (sample.reset == previous.reset && sample.raw < previous.raw))
+	const bool knownResets = previous.reset != 0 && sample.reset != 0;
+	if ((knownResets && sample.reset < previous.reset)
+		|| ((!knownResets || sample.reset == previous.reset) && sample.raw < previous.raw))
 		return false;
-	const uint64_t delta = sample.reset == previous.reset ? sample.raw - previous.raw : sample.raw;
+	const bool newReset = knownResets && sample.reset > previous.reset;
+	const uint64_t delta = newReset ? sample.raw : sample.raw - previous.raw;
 	if (previous.total > std::numeric_limits<uint64_t>::max() - delta)
 		return false;
 	sample.total = previous.total + delta;
+	if (sample.reset == 0)
+		sample.reset = previous.reset;
 	return true;
 }
 }
