@@ -137,8 +137,9 @@ inline bool ReadTotalizer(const std::vector<std::string> &values, Totalizer &sam
  * @return False for older known reset keys, unconfirmed counter regressions or overflow.
  * When either reset timestamp is unknown, count only nonnegative raw deltas and
  * retain the last known reset key. Learning a timestamp does not itself imply a reset.
- * Provisional increments are reconciled when a newer known reset is received.
- * Reject reconciliation requiring a decrease in the already published logical total.
+ * A newer reset with a lower raw counter keeps prior consumption and adds the
+ * full new counter. Without a raw decrease, provisional increments are reconciled
+ * as an overlap with the newly identified epoch; that epoch attribution is ambiguous.
  * Duplicate readings add nothing. Resets within one minute cannot be distinguished
  * reliably from delayed readings because the protocol provides no finer reset key.
  */
@@ -151,9 +152,21 @@ inline bool AdvanceTotalizer(const Totalizer &previous, Totalizer &sample)
 		|| ((!knownResets || sample.reset == previous.reset) && sample.raw < previous.raw))
 		return false;
 	const bool newReset = knownResets && sample.reset > previous.reset;
-	if (newReset && sample.raw < previous.unknownDelta)
-		return false;
-	const uint64_t delta = newReset ? sample.raw - previous.unknownDelta : sample.raw - previous.raw;
+	uint64_t delta;
+	if (newReset)
+	{
+		delta = sample.raw;
+		// A raw decrease confirms a reset after the last accepted reading.
+		// Preserve the consumption already counted before that decrease.
+		if (sample.raw >= previous.raw)
+		{
+			if (delta < previous.unknownDelta)
+				return false;
+			delta -= previous.unknownDelta;
+		}
+	}
+	else
+		delta = sample.raw - previous.raw;
 	if (previous.total > std::numeric_limits<uint64_t>::max() - delta)
 		return false;
 	sample.total = previous.total + delta;
