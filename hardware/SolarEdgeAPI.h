@@ -51,7 +51,7 @@ class SolarEdgeAPI : public CDomoticzHardwareBase
 	};
 
 public:
-	SolarEdgeAPI(int ID, const std::string& APIKey, const std::string& Password, const std::string& Extra, int Mode1);
+	SolarEdgeAPI(int ID, const std::string& APIKey, const std::string& Password, const std::string& Extra, int Mode1, int Mode2);
 	~SolarEdgeAPI() override = default;
 	bool WriteToHardware(const char* pdata, unsigned char length) override;
 	std::string m_szSoftwareVersion;
@@ -127,6 +127,10 @@ private:
 	double m_totalEnergy;
 
 	bool m_bPollBattery = true;
+
+	// How often the Monitoring API is polled. The free Monitoring API v2 plan only allows a limited
+	// number of credits per month, so this is configurable: a longer interval uses fewer credits.
+	int m_PollIntervalSec = 15 * 60;
 
 	std::string m_WebUsername;
 	std::string m_WebPassword;

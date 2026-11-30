@@ -244,7 +244,7 @@ namespace
 	}
 }
 
-SolarEdgeAPI::SolarEdgeAPI(const int ID, const std::string& APIKey, const std::string& Password, const std::string& Extra, const int Mode1) :
+SolarEdgeAPI::SolarEdgeAPI(const int ID, const std::string& APIKey, const std::string& Password, const std::string& Extra, const int Mode1, const int Mode2) :
 	m_APIKey(APIKey)
 {
 	m_SiteID = 0;
@@ -272,6 +272,18 @@ SolarEdgeAPI::SolarEdgeAPI(const int ID, const std::string& APIKey, const std::s
 
 	m_WebPassword = Password;
 	m_bPollOptimizers = (Mode1 != 0);
+
+	// Mode2 is the Monitoring API poll interval in minutes (0 = default of 15). The free v2 plan
+	// allows only ~2000 credits/month (about 66/day), so a single 15-minute poll already makes
+	// several calls and runs out of credits; this lets the user stretch the interval to fit.
+	// Never faster than the 15-minute data refresh, capped at 6 hours.
+	if (Mode2 > 0)
+	{
+		int iMinutes = (Mode2 > 360) ? 360 : Mode2; // cap at 6 hours before multiplying so a huge value cannot overflow
+		m_PollIntervalSec = iMinutes * 60;
+		if (m_PollIntervalSec < SE_API_POLL_SEC)
+			m_PollIntervalSec = SE_API_POLL_SEC;
+	}
 
 	LoadWebRefreshToken();
 	LoadApiRefreshToken();
@@ -303,21 +315,23 @@ bool SolarEdgeAPI::StopHardware()
 
 void SolarEdgeAPI::Do_Work()
 {
-	Log(LOG_STATUS, "Worker started...");
+	Log(LOG_STATUS, "Worker started... (Monitoring API poll every %d minutes)", m_PollIntervalSec / 60);
 
 	// Polling intervals (seconds)
 	// Layout: every 2 hours (also provides site/inverter/string/optimizer structure)
 	// Optimizer playback: every 10 minutes (1 call for all optimizers, daylight only)
-	// Monitoring API: every 15 minutes; energy totals (month/year/lifetime) every hour
+	// Monitoring API: m_PollIntervalSec (default 15 minutes); energy totals (month/year/lifetime)
+	// no more often than hourly, and never faster than the configured poll interval
 	constexpr int LAYOUT_INTERVAL = 7200;         // 2 hours
 	constexpr int OPTIMIZER_DATA_INTERVAL = 600;   // 10 minutes
+	const int totals_interval = (m_PollIntervalSec > SE_API_TOTALS_SEC) ? m_PollIntervalSec : SE_API_TOTALS_SEC;
 
 	// Start counters so the API poll runs ~5s after startup, layout ~5s, optimizer data ~15s after
 	int sec_counter = 0;
-	int api_timer = SE_API_POLL_SEC - 5;
+	int api_timer = m_PollIntervalSec - 5;
 	int layout_timer = LAYOUT_INTERVAL - 5;
 	int optimizer_data_timer = OPTIMIZER_DATA_INTERVAL - 15;
-	int energy_totals_timer = SE_API_TOTALS_SEC - 20;
+	int energy_totals_timer = totals_interval - 20;
 
 	while (!IsStopRequested(1000))
 	{
@@ -331,13 +345,19 @@ void SolarEdgeAPI::Do_Work()
 			m_LastHeartbeat = mytime(nullptr);
 
 		// API polling (site overview, inverter telemetry, grid/load/pv/battery)
-		if (api_timer >= SE_API_POLL_SEC)
+		if (api_timer >= m_PollIntervalSec)
 		{
 			api_timer = 0;
 			if (m_SiteID == 0)
 			{
 				if (!GetSite())
+				{
+					// Retry site discovery in ~60s instead of waiting a full poll interval, which
+					// can now be hours; a transient startup failure should not leave us without a site that long.
+					if (m_PollIntervalSec > 60)
+						api_timer = m_PollIntervalSec - 60;
 					continue;
+				}
 				GetBatteryFromInventory();
 				GetInverters();
 			}
@@ -348,8 +368,8 @@ void SolarEdgeAPI::Do_Work()
 			GetBatteryDetails();
 		}
 
-		// API polling: month/year/lifetime energy totals, once an hour
-		if (m_SiteID != 0 && energy_totals_timer >= SE_API_TOTALS_SEC)
+		// API polling: month/year/lifetime energy totals, at most hourly (slower with a longer poll interval)
+		if (m_SiteID != 0 && energy_totals_timer >= totals_interval)
 		{
 			energy_totals_timer = 0;
 			GetSiteEnergyTotals();

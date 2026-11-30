@@ -1190,6 +1190,13 @@
                         <span>Additionally polls real-time power, voltage and current per optimizer (1 request per optimizer every 10 minutes, only between sunrise and sunset).</span>
                     </td>
                 </tr>
+                <tr>
+                    <td align="right" style="vertical-align:top;"><label for="solaredgepollinterval"><span data-i18n="Poll interval (minutes)">Poll interval (minutes)</span>:</label></td>
+                    <td>
+                        <input type="number" id="solaredgepollinterval" min="15" max="360" value="15" style="width: 80px; padding: .2em;" class="text ui-widget-content ui-corner-all"><br>
+                        <span>How often the Monitoring API is polled (default 15, minimum 15). The free SolarEdge plan allows about 2000 API credits per month (roughly 66 per day) and each poll makes several calls, so on the free plan set this higher (for example 60 to 120) to avoid running out of credits.</span>
+                    </td>
+                </tr>
             </table>
         </div>
         <div id="divnestoauthapi">

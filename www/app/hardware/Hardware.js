@@ -1202,6 +1202,7 @@ define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 				var webpassword = $("#hardwarecontent #divsolaredgeapi #webpassword").val();
 				var siteid = $("#hardwarecontent #divsolaredgeapi #siteid").val();
 				var polloptimizers = $("#hardwarecontent #divsolaredgeapi #polloptimizers").prop("checked") ? 1 : 0;
+				var pollinterval = Math.min(360, Math.max(15, parseInt($("#hardwarecontent #divsolaredgeapi #solaredgepollinterval").val()) || 15));
 				var extra = encodeURIComponent(webusername + "|" + siteid + "|" + btoa(oauthclientid) + "|" + btoa(oauthclientsecret) + "|" + btoa(oauthcode));
 
 				$.ajax({
@@ -1211,6 +1212,7 @@ define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 					"&password=" + encodeURIComponent(webpassword) +
 					"&extra=" + extra +
 					"&Mode1=" + polloptimizers +
+					"&Mode2=" + pollinterval +
 					"&name=" + encodeURIComponent(name) +
 					"&enabled=" + bEnabled +
 					"&idx=" + idx +
@@ -2984,6 +2986,7 @@ define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 				var webpassword = $("#hardwarecontent #divsolaredgeapi #webpassword").val();
 				var siteid = $("#hardwarecontent #divsolaredgeapi #siteid").val();
 				var polloptimizers = $("#hardwarecontent #divsolaredgeapi #polloptimizers").prop("checked") ? 1 : 0;
+				var pollinterval = Math.min(360, Math.max(15, parseInt($("#hardwarecontent #divsolaredgeapi #solaredgepollinterval").val()) || 15));
 				var extra = encodeURIComponent(webusername + "|" + siteid + "|" + btoa(oauthclientid) + "|" + btoa(oauthclientsecret) + "|" + btoa(oauthcode));
 
 				$.ajax({
@@ -2994,6 +2997,7 @@ define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 					"&password=" + encodeURIComponent(webpassword) +
 					"&extra=" + extra +
 					"&Mode1=" + polloptimizers +
+					"&Mode2=" + pollinterval +
 					"&enabled=" + bEnabled +
 					"&idx=" + idx +
 					"&datatimeout=" + datatimeout,
@@ -4902,6 +4906,7 @@ define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 							$("#hardwarecontent #hardwareparamssolaredgeapi #apikey").val(data["Username"]);
 							$("#hardwarecontent #hardwareparamssolaredgeapi #webpassword").val(data["Password"]);
 							$("#hardwarecontent #hardwareparamssolaredgeapi #polloptimizers").prop('checked', parseInt(data["Mode1"]) != 0);
+							$("#hardwarecontent #hardwareparamssolaredgeapi #solaredgepollinterval").val(parseInt(data["Mode2"]) > 0 ? parseInt(data["Mode2"]) : 15);
 							var extra = data["Extra"] || "";
 							var parts = extra.split("|");
 							if (parts.length >= 1) {
