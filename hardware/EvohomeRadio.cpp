@@ -146,7 +146,17 @@ bool CEvohomeRadio::StartHardware()
 	std::vector<std::vector<std::string> > result;
 	result = m_sql.safe_query("SELECT Name,DeviceID,nValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d)", m_HwdID, (int)pTypeEvohome);
 
-	if (!result.empty())
+	// A controller ID entered on the hardware settings page always takes precedence, so it can override a stale or
+	// wrongly auto-detected controller DeviceID stored from an earlier run (for example when more than one controller
+	// is in RF range). Without this, a stored DeviceID would be used instead and the manual entry would be ignored.
+	if (m_UControllerID)
+	{
+		SetControllerID(m_UControllerID);
+		Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
+		if (!result.empty())
+			m_nControllerMode = (uint8_t)atoi(result[0][2].c_str());
+	}
+	else if (!result.empty())
 	{
 		std::vector<std::string> sd = result[0];
 		std::stringstream s_strid;
@@ -158,27 +168,11 @@ bool CEvohomeRadio::StartHardware()
 			Log(LOG_STATUS, "Controller ID (0x%x)", GetControllerID());
 		}
 		else
-		{
-			if (m_UControllerID)  // Check whether controller ID has been entered on hardware settings page
-			{
-				SetControllerID(m_UControllerID);
-				Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
-			}
-			else
-				SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
-		}
+			SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
 		m_nControllerMode = (uint8_t)atoi(sd[2].c_str());
 	}
 	else
-	{
-		if (m_UControllerID)
-		{
-			SetControllerID(m_UControllerID);
-			Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
-		}
-		else
-			SetControllerID(0xFFFFFF);  // Dummy valueto allow detection of multiple controllers
-	}
+		SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
 
 	//we'll put our custom relays in this range
 	result = m_sql.safe_query("SELECT  Unit,Name,DeviceID,nValue,sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Type==%d) AND (Unit>=64) AND (Unit<96)", m_HwdID, (int)pTypeEvohomeRelay);
