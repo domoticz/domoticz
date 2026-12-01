@@ -201,13 +201,15 @@ bool MitsubishiWF::Execute_CommandLocked(const std::string& sCommand, const Json
 #else
 	// Newer firmware (010/142+) only accepts the control command (setAirconStat) in a V2 envelope: apiVer 2.0,
 	// operatorId set to the unit MAC address, plus an opemode field. Status reads keep the V1 envelope.
-	const bool bWriteV2 = bUseV2 && !m_mac.empty() && (sCommand == "setAirconStat");
+	// The MAC comes from getDeviceInfo; on this firmware the airconId is also the unit MAC, so use it as a fallback.
+	const std::string& szMac = !m_mac.empty() ? m_mac : m_airconId;
+	const bool bWriteV2 = bUseV2 && !szMac.empty() && (sCommand == "setAirconStat");
 
 	Json::Value post_data;
 	post_data["apiVer"] = bWriteV2 ? "2.0" : m_api_version;
 	post_data["command"] = sCommand;
 	post_data["deviceId"] = m_device_id;
-	post_data["operatorId"] = bWriteV2 ? m_mac : m_operator_id;
+	post_data["operatorId"] = bWriteV2 ? szMac : m_operator_id;
 	post_data["timestamp"] = (int)time(nullptr);
 	if (bWriteV2)
 		post_data["opemode"] = 0; // V2 control envelope requires this top-level field; 0 is what the vendor app sends
@@ -299,19 +301,17 @@ bool MitsubishiWF::GetDeviceInfoLocked()
 	return !m_mac.empty();
 }
 
-bool MitsubishiWF::AirconAcceptedCommand(const std::string& sResult)
+int MitsubishiWF::AirconResultCode(const std::string& sResult)
 {
-	// The unit echoes the new status frame (contents.airconStat) when it accepted the command. A rejected command
-	// (an old-format write to newer firmware) does not carry a status frame, so a response without one means the
-	// command was refused. The module's "result" field is not a 0/non-zero success flag here (a normal answer
-	// carries result 1), so it cannot be used to tell accept from refuse.
+	// The module reports a command's outcome in the top-level "result" field. For setAirconStat 0 means the command
+	// was applied; newer firmware rejects the old V1 envelope with 20 (wrong apiVer) or 2 (missing opemode), a busy
+	// indoor unit declines with 1/11/12, and a getAirconStat read returns 1. Returns a negative value when the
+	// result is absent or the response could not be parsed.
 	Json::Value root;
 	if ((!ParseJSon(sResult, root)) || (!root.isObject()))
-		return false;
-	if ((!root.isMember("contents")) || (!root["contents"].isObject()))
-		return false;
-	const Json::Value& stat = root["contents"]["airconStat"];
-	return (stat.isString() && !stat.asString().empty());
+		return -1;
+	const Json::Value& res = root["result"];
+	return res.isInt() ? res.asInt() : -1;
 }
 
 bool MitsubishiWF::HandleAircoStatus(const std::string& sResult)
@@ -1486,20 +1486,26 @@ bool MitsubishiWF::SendAircoStatus(const _tAircoStatus& aircoStatus)
 			if (!bSent)
 				return false; // HTTP/network failure (already retried once), not a format refusal
 
-			if (!AirconAcceptedCommand(sResult))
+			int nCode = AirconResultCode(sResult);
+			if (nCode != 0)
 			{
-				// The unit refused this envelope. Newer firmware (010/142+) wants V2, older firmware V1. The V2
-				// envelope uses the unit MAC as the operatorId, so fetch it once if we do not have it yet.
-				if (!bCachedV2 && m_mac.empty())
-					GetDeviceInfoLocked();
-				if (!bCachedV2 && m_mac.empty())
+				// Only a format rejection means we should try the other envelope: 20 = wrong apiVer, 2 = missing
+				// opemode (both = this firmware wants the other format), 10 = the pywfrac format-refusal code. Any
+				// other non-zero result (1/11/12 = the indoor unit is busy or declined) is not a format problem, so
+				// report it and do not switch envelopes.
+				if ((nCode != 2) && (nCode != 10) && (nCode != 20))
 				{
-					Log(LOG_ERROR, "The air conditioner refused the command and the device MAC could not be fetched, so the command was not applied");
-					return false; // cannot build the V2 envelope without the MAC
+					Log(LOG_ERROR, "The air conditioner declined the command (result %d), the command was not applied", nCode);
+					return false;
 				}
 
+				// Newer firmware (010/142+) wants V2, older firmware V1. The V2 envelope uses the unit MAC as the
+				// operatorId; fetch it from getDeviceInfo if we do not have it, otherwise the airconId is the MAC.
 				const bool bTryV2 = !bCachedV2;
-				if ((!Execute_CommandLocked("setAirconStat", contents, sResult, bTryV2)) || (!AirconAcceptedCommand(sResult)))
+				if (bTryV2 && m_mac.empty())
+					GetDeviceInfoLocked();
+
+				if ((!Execute_CommandLocked("setAirconStat", contents, sResult, bTryV2)) || (AirconResultCode(sResult) != 0))
 				{
 					Log(LOG_ERROR, "The air conditioner refused the command in both the V1 and V2 formats, so the command was not applied");
 					return false;
@@ -1510,8 +1516,9 @@ bool MitsubishiWF::SendAircoStatus(const _tAircoStatus& aircoStatus)
 			}
 		}
 
-		//New status received in sResult, parse it (outside the command lock)
-		return HandleAircoStatus(sResult);
+		//Command accepted (result 0); refresh the device state from the response (best-effort, outside the command lock)
+		HandleAircoStatus(sResult);
+		return true;
 	}
 	catch (const std::exception& e)
 	{

@@ -61,7 +61,7 @@ private:
 
 	void GetAircoStatus();
 	bool GetDeviceInfoLocked(); //caller must hold m_commandMutex
-	bool AirconAcceptedCommand(const std::string& sResult);
+	int AirconResultCode(const std::string& sResult); //result code of a command response; <0 when absent/unparseable
 	bool HandleAircoStatus(const std::string& sResult);
 	void TranslateAirconStat(const std::string& szStat, _tAircoStatus& aircoStatus);
 	void ParseAirconStat(const _tAircoStatus& aircoStatus);
