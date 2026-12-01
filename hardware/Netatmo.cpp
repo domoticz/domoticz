@@ -1047,13 +1047,13 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 bool CNetatmo::SetHomeMode(const int id, std::string& mode)
 {
 	//Debug(DEBUG_HARDWARE, "NetatmoThermostat SetHomeMode id = %d", id);
-	int uid = id;
+	int uId = id;
 	Json::Value root;
 	std::string sResult;
 	bool bRet = false;              //Parsing status
 	std::string home_data;
 	std::string Home_id = m_ScheduleHomes[uId];                          // home_id from crcId
-	std::string module_id = m_DeviceModuleID[uid];
+	std::string module_id = m_DeviceModuleID[uId];
 	std::string roomNetatmoID = m_RoomIDs[module_id];
 	std::string home_id = m_DeviceHomeID[roomNetatmoID];                 // Home_ID
 	//Debug(DEBUG_HARDWARE, "Netatmo Set Homeid %s - Roomid %s - mode %s", Home_id.c_str(), roomNetatmoID.c_str(), mode.c_str());
