@@ -49,15 +49,19 @@ public:
 	MitsubishiWF(int ID, const std::string& IPAddress, unsigned short usIPPort = 51443, int PollInterval = 60);
 	~MitsubishiWF() override = default;
 	bool WriteToHardware(const char* pdata, unsigned char length) override;
+
+	std::string m_szSoftwareVersion; // firmware version shown in the hardware list (firmType wireless/mcu)
 private:
 	bool StartHardware() override;
 	bool StopHardware() override;
 	void Do_Work();
 
 	bool Execute_Command(const std::string& sCommand, std::string& sResult);
-	bool Execute_Command(const std::string& sCommand, const Json::Value contents, std::string& sResult);
+	bool Execute_CommandLocked(const std::string& sCommand, const Json::Value& contents, std::string& sResult, bool bUseV2); //caller must hold m_commandMutex
 
 	void GetAircoStatus();
+	bool GetDeviceInfoLocked(); //caller must hold m_commandMutex
+	bool AirconAcceptedCommand(const std::string& sResult);
 	bool HandleAircoStatus(const std::string& sResult);
 	void TranslateAirconStat(const std::string& szStat, _tAircoStatus& aircoStatus);
 	void ParseAirconStat(const _tAircoStatus& aircoStatus);
@@ -88,6 +92,13 @@ private:
 	std::string m_operator_id = "4529e305-8472-456f-95f5-8cc47dfb3851";
 	std::string m_device_id = "1234567890ABCDEF";
 	std::string m_airconId;
+
+	// Firmware 010/142 and later only accept setAirconStat in a V2 envelope (apiVer 2.0, operatorId = the
+	// unit MAC address, and an extra opemode field). Reads keep using the V1 envelope. m_mac holds the MAC
+	// from getDeviceInfo and m_useV2writes remembers which envelope the unit accepted, so we do not have to
+	// probe on every command.
+	std::string m_mac;
+	bool m_useV2writes = false;
 
 	std::string m_szIPAddress;
 	uint16_t m_usIPPort;

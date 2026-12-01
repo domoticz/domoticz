@@ -4323,6 +4323,11 @@ define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 									HwTypeStr += ' <a href="#/Hardware/' + item.idx + '" class="label ' + lblStatus + ' btn-link">' + $.t("Setup") + '</a>';
 								}
 							}
+							else if (item.Type === 128) { // Mitsubishi WF-RAC
+								if (typeof item.version !== 'undefined' && item.version !== '') {
+									HwTypeStr += '<br>Version: ' + item.version;
+								}
+							}
 							else if (item.Type === 129) { // Matter
 								if (typeof item.version !== 'undefined' && item.version !== '') {
 									HwTypeStr += '<br>Version: ' + item.version;

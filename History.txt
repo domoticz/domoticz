@@ -75,6 +75,7 @@ Version 2026.xxxx
 - Fixed: Limitless, the V6 generic disco mode command was sent with the mode of the previous numbered disco command
 - Fixed: Lua, the fourth path argument of applyJsonPath was ignored
 - Fixed: MCP, a user who has only some devices shared now only sees and controls those devices through MCP, also in device update notifications, and Domoticz log lines are only sent to admin sessions
+- Fixed: Mitsubishi WF-RAC, control commands work again on air conditioner firmware 010/142 and later, which only accept the control command in a newer format; older firmware keeps working and the switch is automatic. The firmware version is now shown in the hardware list (#7221)
 - Fixed: Mochad TCP, a crafted or oversized RFSEC line from the Mochad server no longer overflows a 50 byte stack buffer while parsing the DS10A, KR10A and MS10A security sensors; the value is copied with a length bound (CVE-2026-71265, #7200)
 - Fixed: Motherboard sensors, Disk Usage devices are no longer created for squashfs snap mounts such as /dev/loop (#7201), and the disk sensors keep working on systems where df falls back to its plain output without the filesystem type column
 - Fixed: MQTT Auto Discovery, a light that reports brightness and color on separate state topics (e.g. a Fibaro FGRGBW via Z-Wave JS UI) dropped to level 0 on every color report while staying on, so dzVents read level 0; a color report without a brightness now keeps the stored level (#7053)

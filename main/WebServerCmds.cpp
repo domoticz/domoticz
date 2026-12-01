@@ -82,6 +82,7 @@
 #include "../hardware/EnphaseAPI.h"
 #include "../hardware/SolarEdgeAPI.h"
 #include "../hardware/AlfenEve.h"
+#include "../hardware/MitsubishiWF.h"
 #include "../hardware/Matter.h"
 #include "../hardware/ShellyConnection.h"
 #include "../hardware/ShellyIdentify.h"
@@ -4897,6 +4898,11 @@ namespace http
 						else if (pHardware->HwdType == HTYPE_AlfenEveCharger)
 						{
 							AlfenEve* pMyHardware = dynamic_cast<AlfenEve*>(pHardware);
+							root["result"][ii]["version"] = pMyHardware->m_szSoftwareVersion;
+						}
+						else if (pHardware->HwdType == HTYPE_MitsubishiWF)
+						{
+							MitsubishiWF* pMyHardware = dynamic_cast<MitsubishiWF*>(pHardware);
 							root["result"][ii]["version"] = pMyHardware->m_szSoftwareVersion;
 						}
 						else if (pHardware->HwdType == HTYPE_Matter)
