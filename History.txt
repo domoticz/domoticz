@@ -123,6 +123,7 @@ Version 2026.xxxx
 - Fixed: WebUI, the Custom Log page no longer keeps growing wider by itself in Firefox and pushing the device list off screen; the chart column width is now fixed so the chart cannot feed its width back into the table layout (#7180)
 - Fixed: WebUI, the items of the Custom menu are sorted alphabetically; on Linux they appeared in directory order (#7171)
 - Fixed: WebUI, the lines of a multi-line Text device now line up next to the icon in the Utility widgets (#7040)
+- Fixed: WebUI, a counter or meter device whose stored value is not a plain number is no longer hidden from the device list; it is shown with a daily value of 0 so it can still be edited or deleted
 - Fixed: Winddelen, an unknown mill ID is rejected instead of causing a division by zero
 - Fixed: YouLess, P1/S0 meter discovery is retried up to three times after a failed request instead of being disabled until a restart (#7068)
 

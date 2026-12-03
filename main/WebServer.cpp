@@ -3056,22 +3056,32 @@ namespace http
 						result2 = m_sql.safe_query("SELECT Value FROM Meter WHERE (DeviceRowID='%q' AND Date>='%q') ORDER BY Date LIMIT 1", sd[0].c_str(), szDate);
 						if (!result2.empty())
 						{
-							std::vector<std::string> sd2 = result2[0];
-							if (sd2[0].empty())
+							// A malformed stored value or sValue must not drop the whole device from the list (it could
+							// then only be recovered through the API); log it and show 0 for today instead. Validate with
+							// the same conversion the computation uses, so a value is_number() accepts but std::stoll
+							// rejects (for example " ", "-", "." or an out-of-range number) does not throw and drop it.
+							bool bValidToday = !result2[0][0].empty() && is_number(result2[0][0]) && is_number(sValue);
+							if (bValidToday)
 							{
-								_log.Log(LOG_ERROR, "Empty Value in Meter table for device idx: '%s'", sd[0].c_str());
-								continue;
+								try
+								{
+									(void)std::stoll(result2[0][0]);
+									(void)std::stoll(sValue);
+								}
+								catch (const std::exception&)
+								{
+									bValidToday = false;
+								}
 							}
-							if (!is_number(sValue))
+							if (!bValidToday)
 							{
 								_log.Log(LOG_ERROR, "Invalid Number sValue: '%s' for device idx: '%s'", sValue.c_str(), sd[0].c_str());
-								continue;
+								result2.clear();
 							}
-							if (!is_number(sd2[0]))
-							{
-								_log.Log(LOG_ERROR, "Invalid Number value: '%s' for device idx: '%s'", sd2[0].c_str(), sd[0].c_str());
-								continue;
-							}
+						}
+						if (!result2.empty())
+						{
+							std::vector<std::string> sd2 = result2[0];
 							int64_t total_first = std::stoll(sd2[0]);
 							int64_t total_last = std::stoll(sValue);
 							int64_t total_real = total_last - total_first;
@@ -4058,24 +4068,33 @@ namespace http
 							result2 = m_sql.safe_query("SELECT Value FROM Meter WHERE (DeviceRowID='%q' AND Date>='%q') ORDER BY Date LIMIT 1", sd[0].c_str(), szDate);
 							if (!result2.empty())
 							{
-								std::vector<std::string> sd2 = result2[0];
-
-								if (sd2[0].empty())
+								// A malformed stored value or sValue must not drop the whole device from the list (it
+								// could then only be recovered through the API); log it and show 0 for today instead.
+								// Validate with the same conversion the computation uses, so a value is_number()
+								// accepts but std::stoll rejects (for example " ", "-", "." or an out-of-range number)
+								// does not throw and drop it.
+								bool bValidToday = !result2[0][0].empty() && is_number(result2[0][0]) && is_number(sValue);
+								if (bValidToday)
 								{
-									_log.Log(LOG_ERROR, "Empty Value in Meter table for device idx: '%s'", sd[0].c_str());
-									continue;
+									try
+									{
+										(void)std::stoll(result2[0][0]);
+										(void)std::stoll(sValue);
+									}
+									catch (const std::exception&)
+									{
+										bValidToday = false;
+									}
 								}
-								if (!is_number(sValue))
+								if (!bValidToday)
 								{
 									_log.Log(LOG_ERROR, "Invalid Number sValue: '%s' for device idx: '%s'", sValue.c_str(), sd[0].c_str());
-									continue;
+									result2.clear();
 								}
-								if (!is_number(sd2[0]))
-								{
-									_log.Log(LOG_ERROR, "Invalid Number value: '%s' for device idx: '%s'", sd2[0].c_str(), sd[0].c_str());
-									continue;
-								}
-
+							}
+							if (!result2.empty())
+							{
+								std::vector<std::string> sd2 = result2[0];
 								int64_t total_first = std::stoll(sd2[0]);
 								int64_t total_last = std::stoll(sValue);
 								int64_t total_real = total_last - total_first;
