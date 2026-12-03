@@ -1047,19 +1047,17 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 bool CNetatmo::SetHomeMode(const int id, std::string& mode)
 {
 	//Debug(DEBUG_HARDWARE, "NetatmoThermostat SetHomeMode id = %d", id);
-	int uid = id;
+	int uId = id;
 	Json::Value root;
 	std::string sResult;
 	bool bRet = false;              //Parsing status
 	std::string home_data;
-	std::string module_id = m_DeviceModuleID[uid];
-	std::string roomNetatmoID = m_RoomIDs[module_id];
-	std::string Home_id = m_DeviceHomeID[roomNetatmoID];      // Home_ID
-	//Debug(DEBUG_HARDWARE, "Netatmo Set Homeid %s - Roomid %s - mode %s", Home_id.c_str(), roomNetatmoID.c_str(), mode.c_str());
-
-	home_data = "home_id=" + Home_id + "&mode=" + mode ;
-	Get_Response_API(NETYPE_SETTHERMMODE, sResult, home_data, bRet, root, "");
-
+	std::string Home_id = m_ScheduleHomes[uId];                          // home_id from crcId
+	if (!Home_id.empty())
+	{
+		home_data = "home_id=" + Home_id + "&mode=" + mode ;
+		Get_Response_API(NETYPE_SETTHERMMODE, sResult, home_data, bRet, root, "");
+	}
 	if (!bRet)
 	{
 		Log(LOG_ERROR, "NetatmoThermostat: Error setting Thermostat Home Mode !");
@@ -1569,7 +1567,7 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 	//Debug(DEBUG_HARDWARE, "Netatmo Thermostat MAC; %s in Room ID = %s in Home: %s", module_id.c_str(), roomNetatmoID.c_str(), Home_id.c_str());
 	// mode of Room "manual" / "max" / "home"
 	std::string Mode = "manual";
-	//Debug(DEBUG_HARDWARE, "setsetpoint Id %s %s Room %s mode %s %s", id.c_str(), roomName.c_str(), Mode_room.c_str(), mode.c_str(), Mode.c_str());
+	Debug(DEBUG_HARDWARE, "setsetpoint Id %s %s Room %s %s mode %s %s %s", id.c_str(), module_id.c_str(), roomName.c_str(), roomNetatmoID.c_str(), Mode_room.c_str(), mode.c_str(), Mode.c_str());
 	//Temp to set
 	float tempDest = temp;
 	unsigned char tSign = m_sql.m_tempsign[0];
@@ -1624,7 +1622,7 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			home_data = "&";
 			//
 			_data = json_data.toStyledString();
-			//Debug(DEBUG_HARDWARE, "setsetpoint uId %s Home %s Room %s - %s mode %s %s set %s temp %f ", id.c_str(), Home_id.c_str(), roomName.c_str(), roomNetatmoID.c_str(), Mode_room.c_str(), mode.c_str(), Mode.c_str(), tempDest);
+			Debug(DEBUG_HARDWARE, "setsetpoint uId %s Home %s Room %s - %s mode %s %s set %s temp %f ", id.c_str(), Home_id.c_str(), roomName.c_str(), roomNetatmoID.c_str(), Mode_room.c_str(), mode.c_str(), Mode.c_str(), tempDest);
 
 			Get_Response_API(NETYPE_SETSTATE, sResult, home_data, bRet, root, _data);
 		}
@@ -1766,7 +1764,7 @@ bool CNetatmo::SetSchedule(int uId, int selected)
 			Log(LOG_ERROR, "Netatmo: Invalid Schedule state!");
 			return false;
 	}
-
+	// Making sure the thermostat is following the schedule.
 	Ret = SetHomeMode(uId, scheduleState);
 	Json::Value json_data;
 	//json_data {"body":{"home":{"id":
@@ -3317,6 +3315,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 				crcId = Crc32(0, (const unsigned char*)module_id.c_str(), module_id.length());
 				m_ModuleIDs[Hardware_int] = crcId;
 				std::string type = module["type"].asString();
+				m_ScheduleHomes[crcId] = home_id;
 				m_Device_types[module_id] = type;
 				//*****************************************************************************//
 				//SaveJson2Disk(module, std::string("./jsoncreated/") + moduleName.c_str() + ".txt");
@@ -3917,7 +3916,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string allSchAction = "";
 						//Store Home_ID from crcID
 						std::stringstream uid;
-                        uid << crcId;
+						uid << crcId;
 						m_ScheduleHomes[crcId] = home_id;
 						std::stringstream Hardware_str;
 						Hardware_str << Hardware_int;
