@@ -480,24 +480,41 @@ void CEventSystem::RefreshCounterJsonMaps()
 	if (m_sql.m_bDisableDzVentsSystem)
 		return;
 
-	// Find the indices of daily counter fields in the JsonMap array
-	std::vector<int> counterTodayIndices;
+	// Find the indices of the daily fields in the JsonMap array that reset at midnight: the counter totals are
+	// strings, the rain daily total is a float. A device that has one of these cached is refreshed so its today
+	// value is recomputed for the new day instead of keeping yesterday's until the next device update.
+	std::vector<int> stringIndices;
+	std::vector<int> floatIndices;
 	for (int i = 0; JsonMap[i].szOriginal != nullptr; i++)
 	{
 		if (strcmp(JsonMap[i].szOriginal, "CounterToday") == 0 || strcmp(JsonMap[i].szOriginal, "CounterDelivToday") == 0)
-			counterTodayIndices.push_back(i);
+			stringIndices.push_back(i);
+		else if (strcmp(JsonMap[i].szOriginal, "Rain") == 0)
+			floatIndices.push_back(i);
 	}
-	if (counterTodayIndices.empty())
+	if (stringIndices.empty() && floatIndices.empty())
 		return;
 
-	_log.Debug(DEBUG_EVENTSYSTEM, "EventSystem: Refreshing counter device JsonMaps for new day");
+	_log.Debug(DEBUG_EVENTSYSTEM, "EventSystem: Refreshing daily device JsonMaps for new day");
 
 	boost::unique_lock<boost::shared_mutex> devicestatesMutexLock(m_devicestatesMutex);
 	for (auto& state : m_devicestates)
 	{
-		for (int idx : counterTodayIndices)
+		bool refreshed = false;
+		for (int idx : stringIndices)
 		{
 			if (state.second.JsonMapString.find(idx) != state.second.JsonMapString.end())
+			{
+				UpdateJsonMap(state.second, state.first);
+				refreshed = true;
+				break;
+			}
+		}
+		if (refreshed)
+			continue;
+		for (int idx : floatIndices)
+		{
+			if (state.second.JsonMapFloat.find(idx) != state.second.JsonMapFloat.end())
 			{
 				UpdateJsonMap(state.second, state.first);
 				break;
