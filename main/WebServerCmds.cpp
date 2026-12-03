@@ -2120,6 +2120,9 @@ namespace http
 			int ID = atoi(idx.c_str());
 			m_mainworker.AddHardwareFromParams(ID, name, bEnabled, htype, iLogLevelEnabled, address, port, sport, username, password, extra, mode1, mode2, mode3, mode4, mode5, mode6,
 				iDataTimeout, true);
+
+			// reload the schedules so timers of this hardware's devices are dropped or restored right away
+			m_mainworker.m_scheduler.ReloadSchedules();
 		}
 
 		void CWebServer::Cmd_GetDeviceValueOptions(WebEmSession& session, const request& req, Json::Value& root)
