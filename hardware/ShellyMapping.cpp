@@ -178,8 +178,9 @@ namespace
 			return &update;
 		}
 
-		// One device level temperature per node, on both generations (Gen2 temperature:0, Gen1 top level tmp or temperature). The
-		// temperature of an individual switch, cover, light or rgb component (temperature.tC inside the component) is never mapped.
+		// One device level temperature per node (Gen2 temperature:0, Gen1 top level tmp or temperature). A light, cct or
+		// rgb(w) component that reports its own temperature.tC is used as a fallback when the node has no temperature:0
+		// (see MapGen2); the temperature of a switch or cover component is still not mapped.
 		void NoteDeviceTemperature(const double celsius)
 		{
 			m_hasDeviceTemperature = true;
@@ -584,6 +585,13 @@ namespace
 							       // not devices: scripts, schedules and the virtual and BTHome building blocks
 							       "script", "bthomedevice", "bthomesensor", "boolean", "number", "text", "enum", "button", "group", "knx", "zigbee" };
 
+		// A Gen3/Gen4 light, cct or rgb(w) carries its own temperature inside the component and has no separate
+		// temperature:0 sensor; surface that as the node device temperature only when there is no usable standalone
+		// one (mirror the temperature:0 branch below, so a present-but-errored or non-numeric sensor still falls back).
+		const Json::Value& standaloneTemp = Member(status, ComponentKey("temperature", 0).c_str());
+		double standaloneTempC;
+		const bool hasStandaloneTemp = !HasErrors(standaloneTemp) && GetNumber(standaloneTemp, "tC", standaloneTempC);
+
 		for (const std::string& key : status.getMemberNames())
 		{
 			// The presence sensor keeps its zones at ids from 200 up and its own state in "presence" (without an id).
@@ -609,6 +617,15 @@ namespace
 			if (type == "switch" || type == "cover" || type == "light" || type == "cct" || type == "rgb" || type == "rgbw" || type == "pm1" || type == "em1" || type == "em")
 				builder.NoteSwitching();
 
+			// Lights, cct and rgb(w) on Gen3/Gen4 report their own temperature; use it as the device temperature only
+			// when the node has no dedicated temperature:0 (so Gen2 relays that hide their switch temperature are unchanged).
+			if (!hasStandaloneTemp && (type == "light" || type == "cct" || type == "rgb" || type == "rgbw"))
+			{
+				double celsius;
+				if (GetNumber(Member(component, "temperature"), "tC", celsius))
+					builder.NoteDeviceTemperature(celsius);
+			}
+
 			if (type == "switch")
 			{
 				MapGen2Switch(builder, component, id);
@@ -620,9 +637,18 @@ namespace
 				AddMeter(builder, "cover", id, 0, id, builder.Label("cover", id), ReadGen2Meter(component), true);
 			}
 			else if (type == "light")
+			{
 				MapGen2Light(builder, component, id);
+				// Gen3/Gen4 dimmers report power metering inside light:n (apower, aenergy, voltage, current)
+				if (id < SHELLY_CCT_FIRST_SLOT)
+					AddMeter(builder, "light", id, 0, id, builder.Label("light", id), ReadGen2Meter(component), true);
+			}
 			else if (type == "cct")
+			{
 				MapGen2Cct(builder, component, id);
+				if (id <= SHELLY_CCT_MAX_CHANNEL)
+					AddMeter(builder, "cct", id, 0, SHELLY_CCT_FIRST_SLOT + id, builder.Label("light", id), ReadGen2Meter(component), true);
+			}
 			else if (type == "pm1")
 			{
 				MeterReading reading = ReadGen2Meter(component, true);
@@ -642,7 +668,10 @@ namespace
 				MapGen2ThreePhase(builder, component, Member(status, ComponentKey("emdata", id).c_str()), id);
 			}
 			else if (type == "rgb" || type == "rgbw")
+			{
 				MapGen2Color(builder, component, id, type == "rgbw");
+				AddMeter(builder, type, id, 0, id, builder.Label(type, id), ReadGen2Meter(component), true);
+			}
 			else if (type == "input")
 				MapGen2Input(builder, component, id);
 			else if (type == "thermostat")

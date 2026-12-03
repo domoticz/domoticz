@@ -60,6 +60,7 @@ NODES = [
     ("TDUO", "duo_bulb_gen3", "0A1B2C0A0002", "open"),
     ("TPRESENCE", "presence_gen4", "0A1B2C0A0004", "open"),
     ("TWD", "wall_display_xl", "0A1B2C0A0005", "open"),
+    ("TDIMG4", "dimmer_gen4", "0A1B2C0A0007", "open"),
     ("TGEM", "shelly_em_gen1", None, "open"),
     ("TGHT", "shelly_ht_gen1", None, "open"),
     ("TG1PM", "shelly_1pm_gen1", None, "open"),
@@ -390,6 +391,30 @@ def test_gen2_cct_command_reaches_the_device(env):
     assert calls, "no CCT.Set reached the mock"
     assert calls[-1]["params"]["id"] == 0 and calls[-1]["params"]["on"] is True
     assert 1 <= calls[-1]["params"]["brightness"] <= 100, calls[-1]["params"]
+
+
+def test_gen4_dimmer_maps_light_metering_and_temperature(env):
+    # #7223: a Gen4 dimmer reports power, energy, voltage, current and its own temperature inside light:0.
+    # Before the fix only the dimmer and the two inputs were created; the metering and temperature were dropped.
+    devices = wait_devices(env, "TDIMG4")
+    assert find(devices, Type=pTypeLighting2), "the light:0 dimmer is missing: %r" % devices
+    shown = ["%s=%s" % (d["Name"], d["sValue"]) for d in devices]
+    # power + energy: a kWh meter whose sValue is "<watt>;<Wh>" (apower 3.4, aenergy.total 557.860)
+    assert any("557.8" in d["sValue"] for d in devices), shown
+    # voltage (227.0 V) and current (0.047 A)
+    assert any("227" in d["sValue"] for d in devices), shown
+    assert any("0.047" in d["sValue"] for d in devices), shown
+    # device temperature from light:0 temperature.tC (36.0), surfaced because there is no temperature:0 sensor
+    temps = find(devices, Type=pTypeTEMP)
+    assert temps, "no device temperature was created: %r" % shown
+    assert any(t["sValue"].startswith("36.0") for t in temps), [t["sValue"] for t in temps]
+
+
+def test_gen2_cct_metering_becomes_an_energy_device(env):
+    # The Duo bulb reports apower and aenergy inside cct:0; before #7223 that was dropped.
+    devices = wait_devices(env, "TDUO")
+    assert any(";" in d["sValue"] and d["Type"] not in (pTypeLighting2,) for d in devices), \
+        ["%s=%s" % (d["Name"], d["sValue"]) for d in devices]
 
 
 def test_gen4_presence_zones_are_motion_sensors(env):

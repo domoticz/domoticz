@@ -1,0 +1,280 @@
+{
+  "config": {
+    "ble": {
+      "rpc": {
+        "enable": false
+      }
+    },
+    "bthome": {},
+    "cloud": {
+      "enable": false,
+      "server": "iot.shelly.cloud:6012/jrpc"
+    },
+    "input:0": {
+      "id": 0,
+      "name": "Schakelaar",
+      "type": "switch",
+      "enable": true,
+      "invert": false,
+      "factory_reset": true
+    },
+    "input:1": {
+      "id": 1,
+      "name": null,
+      "type": "button",
+      "enable": true,
+      "invert": false,
+      "factory_reset": true
+    },
+    "knx": {
+      "enable": false,
+      "ia": "15.15.255",
+      "routing": {
+        "addr": "224.0.23.12:3671"
+      }
+    },
+    "light:0": {
+      "id": 0,
+      "name": "Halverlichting",
+      "initial_state": "restore_last",
+      "auto_on": false,
+      "auto_on_delay": 60.0,
+      "auto_off": false,
+      "auto_off_delay": 60.0,
+      "transition_duration": 2.0,
+      "gamma": 1.0,
+      "min_brightness_on_toggle": 3,
+      "night_mode": {
+        "enable": false,
+        "brightness": 50,
+        "active_between": []
+      },
+      "range_map": [
+        0,
+        100
+      ],
+      "warmup": {
+        "enable": false,
+        "time_ms": 50,
+        "brightness": 100
+      },
+      "button_presets": {
+        "button_doublepush": {
+          "brightness": 100
+        }
+      },
+      "in_mode": "flip",
+      "button_fade_rate": 3,
+      "current_limit": 1.2,
+      "power_limit": 240,
+      "undervoltage_limit": 100,
+      "voltage_limit": 280
+    },
+    "matter": {
+      "enable": true
+    },
+    "mqtt": {
+      "enable": true,
+      "server": "192.168.1.250:1883",
+      "client_id": "shellydimmerg4-acebe6fbca8c",
+      "user": null,
+      "ssl_ca": null,
+      "topic_prefix": "shellydimmerg4-acebe6fbca8c",
+      "rpc_ntf": false,
+      "status_ntf": true,
+      "use_client_cert": false,
+      "enable_rpc": true,
+      "enable_control": true
+    },
+    "sys": {
+      "device": {
+        "name": "Halverlichting",
+        "mac": "ACEBE6FBCA8C",
+        "fw_id": "20261109-150211/2.2.0-g7968dca",
+        "discoverable": true,
+        "eco_mode": false,
+        "tls_check_cert_validity_time": true,
+        "enhanced_security": false
+      },
+      "location": {
+        "tz": "Europe/Amsterdam",
+        "lat": 0.0,
+        "lon": 0.0
+      },
+      "debug": {
+        "level": 2,
+        "file_level": null,
+        "mqtt": {
+          "enable": false
+        },
+        "websocket": {
+          "enable": false
+        },
+        "file_log": {
+          "enable": false
+        },
+        "udp": {
+          "addr": null
+        }
+      },
+      "ui_data": {
+        "device_revision": "1-13"
+      },
+      "rpc_udp": {
+        "dst_addr": null,
+        "listen_port": null
+      },
+      "sntp": {
+        "server": "://cloudflare.com"
+      },
+      "cfg_rev": 24
+    },
+    "wifi": {
+      "ap": {
+        "ssid": "ShellyDimmerG4-ACEBE6FBCA8C",
+        "is_open": true,
+        "enable": false,
+        "range_extender": {
+          "enable": false
+        }
+      },
+      "sta": {
+        "ssid": "Shelly",
+        "is_open": false,
+        "enable": true,
+        "ipv4mode": "dhcp",
+        "ip": null,
+        "netmask": null,
+        "gw": null,
+        "nameserver": null
+      },
+      "sta1": {
+        "ssid": null,
+        "is_open": true,
+        "enable": false,
+        "ipv4mode": "dhcp",
+        "ip": null,
+        "netmask": null,
+        "gw": null,
+        "nameserver": null
+      },
+      "roam": {
+        "rssi_thr": -80,
+        "interval": 60
+      }
+    },
+    "ws": {
+      "enable": false,
+      "server": null,
+      "ssl_ca": "ca.pem"
+    }
+  },
+  "shelly": {
+    "name": "Halverlichting",
+    "id": "shellydimmerg4-acebe6fbca8c",
+    "mac": "ACEBE6FBCA8C",
+    "slot": 0,
+    "model": "S4DM-0A101WWL",
+    "gen": 4,
+    "fw_id": "20261109-150211/2.2.0-g7968dca",
+    "ver": "2.2.0",
+    "app": "DimmerG4",
+    "auth_en": false,
+    "auth_domain": null,
+    "matter": true,
+    "provision": "complete",
+    "enhanced_security": false
+  },
+  "status": {
+    "ble": {
+      "addr": "ac:eb:e6:fb:ca:8e,p"
+    },
+    "bthome": {},
+    "cloud": {
+      "connected": false
+    },
+    "input:0": {
+      "id": 0,
+      "state": true
+    },
+    "input:1": {
+      "id": 1,
+      "state": null
+    },
+    "knx": {},
+    "light:0": {
+      "id": 0,
+      "source": "MQTT",
+      "tag": null,
+      "output": true,
+      "brightness": 15,
+      "temperature": {
+        "tC": 36.0,
+        "tF": 96.8
+      },
+      "aenergy": {
+        "total": 557.86,
+        "by_minute": [
+          55.681,
+          55.639,
+          56.899
+        ],
+        "minute_ts": 1796230620
+      },
+      "apower": 3.4,
+      "current": 0.047,
+      "voltage": 227.0
+    },
+    "matter": {
+      "num_fabrics": 0,
+      "commissionable": false
+    },
+    "mqtt": {
+      "connected": true
+    },
+    "sys": {
+      "mac": "ACEBE6FBCA8C",
+      "restart_required": false,
+      "time": "17:57",
+      "unixtime": 1796230625,
+      "last_sync_ts": 1796228879,
+      "uptime": 20262,
+      "ram_size": 342180,
+      "ram_free": 165332,
+      "ram_min_free": 111320,
+      "fs_size": 917504,
+      "fs_free": 356352,
+      "cfg_rev": 24,
+      "kvs_rev": 0,
+      "schedule_rev": 0,
+      "webhook_rev": 0,
+      "btrelay_rev": 0,
+      "bthc_rev": 0,
+      "available_updates": {
+        "beta": {
+          "version": "2.2.2-beta1"
+        }
+      },
+      "reset_reason": 3,
+      "backup": {},
+      "default_config": {
+        "exists": false
+      },
+      "utc_offset": 3600
+    },
+    "wifi": {
+      "sta_ip": "192.168.3.11",
+      "status": "got ip",
+      "ssid": "Shelly",
+      "channel": 6,
+      "rssi": -56,
+      "bssid": "a0:00:00:00:00:00",
+      "sta_ip6": [
+        "fe80::1"
+      ]
+    },
+    "ws": {
+      "connected": false
+    }
+  }
+}
