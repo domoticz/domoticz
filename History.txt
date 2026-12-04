@@ -92,6 +92,7 @@ Version 2026.xxxx
 - Fixed: MQTT, org_hwid in the device info message repeated hwid instead of the original hardware id
 - Fixed: Nefit Easy, switching the hot water mode sent its second request to a malformed URL
 - Fixed: Netatmo, an error response from Netatmo (like 'Service temporarily unavailable') while refreshing the access token stopped Domoticz; the error is logged and the hardware retries later, and any other unexpected response is handled the same way (#7184)
+- Fixed: Netatmo, changing the setpoint of a Smart Modulating Thermostat (OTM) now actually changes the heating target; it was sent as a cooling setpoint, which a heating thermostat accepts but ignores, so nothing happened (#7213)
 - Fixed: OpenTherm Gateway, a truncated or corrupted line from the gateway (for example over an unstable WiFi connection) stopped Domoticz; the line is now logged and skipped (#7186, thanks Elmervc)
 - Fixed: OpenWebNet USB, sending a command could deadlock because the receive lock was held while waiting for the reply
 - Fixed: OpenZWave, switches and sensors that report a Byte value are created with their actual state instead of Off

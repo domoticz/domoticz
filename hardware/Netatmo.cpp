@@ -1609,7 +1609,7 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			Log(LOG_ERROR, "NetatmoThermostat : No thermostat found in online devices!");
 			return;
 		}
-		if ((Type == "NTE") || (Type == "NVE") || (Type == "OTM"))
+		if ((Type == "NTE") || (Type == "NVE"))
 		{
 			//Thermolink Thermostat - NTDC
 			Json::Value json_data;
