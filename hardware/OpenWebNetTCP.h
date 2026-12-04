@@ -45,7 +45,9 @@ class COpenWebNetTCP : public CDomoticzHardwareBase
 		WHERE_ENERGY_A_4 = 74,
 		WHERE_ENERGY_A_5 = 75,
 		WHERE_ENERGY_A_6 = 76,
-		MAX_WHERE_ENERGY_A = 77
+		WHERE_ENERGY_A_7 = 77,
+		WHERE_ENERGY_A_8 = 78,
+		MAX_WHERE_ENERGY_A = 79
 	};
 
       public:
