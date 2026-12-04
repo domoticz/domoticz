@@ -1609,16 +1609,19 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			Log(LOG_ERROR, "NetatmoThermostat : No thermostat found in online devices!");
 			return;
 		}
-		if ((Type == "NTE") || (Type == "NVE"))
+		if ((Type == "NTE") || (Type == "NVE") || (Type == "OTM"))
 		{
 			//Thermolink Thermostat - NTDC
+			//The OTM is a heating (modulating) thermostat and takes a therm_setpoint; NTE/NVE take a cooling_setpoint.
+			//setroomthermpoint is only for ThermRelay devices (NATherm1/NRV), so the OTM must go through setstate here.
+			std::string setpoint_prefix = (Type == "OTM") ? "therm_setpoint_" : "cooling_setpoint_";
 			Json::Value json_data;
 			//json_data {"body":{"home":{"id":
 			json_data["home"]["id"] = Home_id;
 			json_data["home"]["rooms"][0]["id"] = roomNetatmoID;
-			json_data["home"]["rooms"][0]["cooling_setpoint_end_time"] = static_cast<Json::Int64>(end_time);  //Optional
-			json_data["home"]["rooms"][0]["cooling_setpoint_mode"] = Mode;
-			json_data["home"]["rooms"][0]["cooling_setpoint_temperature"] = tempDest;
+			json_data["home"]["rooms"][0][setpoint_prefix + "end_time"] = static_cast<Json::Int64>(end_time);  //Optional
+			json_data["home"]["rooms"][0][setpoint_prefix + "mode"] = Mode;
+			json_data["home"]["rooms"][0][setpoint_prefix + "temperature"] = tempDest;
 			home_data = "&";
 			//
 			_data = json_data.toStyledString();
