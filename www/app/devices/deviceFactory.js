@@ -113,7 +113,12 @@ define(function () {
                 } else if (this.Type === 'General' && this.SubType === 'kWh') {
                     return 'kWh';
                 } else if (this.Type === 'General' && this.SubType === 'Managed Counter') {
-                    return 'kWh';
+                    if (this.SwitchTypeVal === 1 || this.SwitchTypeVal === 2) {
+                        return 'm3'; //gas, water
+                    } else if (this.SwitchTypeVal === 3) {
+                        return this.ValueUnits; //custom units
+                    }
+                    return 'kWh'; //energy, energy generated, default
                 } else if (this.Type === 'General' && this.SubType === 'Counter Incremental') {
                     return '';
                 } else if (this.Type === 'P1 Smart Meter' && this.SubType === 'Energy') {
