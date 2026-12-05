@@ -2792,14 +2792,31 @@ bool CSQLHelper::OpenDatabase()
 		if (dbversion < 144)
 		{
 			//Make key in preferences primary key
-			//Legacy rename: since SQLite 3.26 a rename fails when any trigger refers to a missing column,
-			//and the shareddevicesupdate trigger uses SharedDevices.[Order], which older databases only get in step 147
+			//legacy_alter_table: shareddevicesupdate trigger references a column added in step 147
+			auto exec144 = [this](const char *sql) {
+				char *errorMessage = nullptr;
+				if (sqlite3_exec(m_dbase, sql, nullptr, nullptr, &errorMessage) == SQLITE_OK)
+					return true;
+				_log.Log(LOG_ERROR, "DB upgrade (144): '%s' failed: %s", sql, errorMessage ? errorMessage : "unknown error");
+				sqlite3_free(errorMessage);
+				return false;
+			};
 			sqlite3_exec(m_dbase, "PRAGMA legacy_alter_table=ON", nullptr, nullptr, nullptr);
-			safe_query("ALTER TABLE Preferences RENAME to Preferences_without_primary_key");
-			safe_query("DELETE from Preferences_without_primary_key WHERE Rowid NOT IN (SELECT MIN(rowid) FROM Preferences_without_primary_key GROUP BY Key)");
-			safe_query("CREATE TABLE [Preferences] ([Key] VARCHAR(50) PRIMARY KEY, [nValue] INTEGER DEFAULT 0, [sValue] VARCHAR(200))");
-			safe_query("INSERT INTO Preferences SELECT * from Preferences_without_primary_key");
-			safe_query("DROP TABLE Preferences_without_primary_key;");
+			bool bOK = exec144("BEGIN TRANSACTION");
+			if (bOK)
+			{
+				bOK = exec144("ALTER TABLE Preferences RENAME to Preferences_without_primary_key")
+					&& exec144("DELETE from Preferences_without_primary_key WHERE Rowid NOT IN (SELECT MIN(rowid) FROM Preferences_without_primary_key GROUP BY Key)")
+					&& exec144("CREATE TABLE [Preferences] ([Key] VARCHAR(50) PRIMARY KEY, [nValue] INTEGER DEFAULT 0, [sValue] VARCHAR(200))")
+					&& exec144("INSERT INTO Preferences SELECT * from Preferences_without_primary_key")
+					&& exec144("DROP TABLE Preferences_without_primary_key")
+					&& exec144("COMMIT TRANSACTION");
+				if (!bOK)
+				{
+					sqlite3_exec(m_dbase, "ROLLBACK TRANSACTION", nullptr, nullptr, nullptr);
+					_log.Log(LOG_ERROR, "DB upgrade (144): Preferences rebuild rolled back, original table kept (without primary key)");
+				}
+			}
 			sqlite3_exec(m_dbase, "PRAGMA legacy_alter_table=OFF", nullptr, nullptr, nullptr);
 		}
 		if (dbversion < 145)
