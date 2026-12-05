@@ -2793,14 +2793,17 @@ bool CSQLHelper::OpenDatabase()
 		{
 			//Make key in preferences primary key
 			//legacy_alter_table: shareddevicesupdate trigger references a column added in step 147
-			auto exec144 = [this](const char *sql) {
+			std::string sError;
+			auto exec144 = [this, &sError](const char *sql) {
 				char *errorMessage = nullptr;
 				if (sqlite3_exec(m_dbase, sql, nullptr, nullptr, &errorMessage) == SQLITE_OK)
 					return true;
-				_log.Log(LOG_ERROR, "DB upgrade (144): '%s' failed: %s", sql, errorMessage ? errorMessage : "unknown error");
+				sError = std::string("'") + sql + "' failed: " + (errorMessage ? errorMessage : "unknown error");
 				sqlite3_free(errorMessage);
 				return false;
 			};
+			//Hold the SQL lock so other threads cannot write into this transaction
+			std::unique_lock<std::timed_mutex> l(m_sqlQueryMutex);
 			sqlite3_exec(m_dbase, "PRAGMA legacy_alter_table=ON", nullptr, nullptr, nullptr);
 			bool bOK = exec144("BEGIN TRANSACTION");
 			if (bOK)
@@ -2812,12 +2815,12 @@ bool CSQLHelper::OpenDatabase()
 					&& exec144("DROP TABLE Preferences_without_primary_key")
 					&& exec144("COMMIT TRANSACTION");
 				if (!bOK)
-				{
 					sqlite3_exec(m_dbase, "ROLLBACK TRANSACTION", nullptr, nullptr, nullptr);
-					_log.Log(LOG_ERROR, "DB upgrade (144): Preferences rebuild rolled back, original table kept (without primary key)");
-				}
 			}
 			sqlite3_exec(m_dbase, "PRAGMA legacy_alter_table=OFF", nullptr, nullptr, nullptr);
+			l.unlock();
+			if (!bOK)
+				_log.Log(LOG_ERROR, "DB upgrade (144): %s, Preferences kept without primary key", sError.c_str());
 		}
 		if (dbversion < 145)
 		{
