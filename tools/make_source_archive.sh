@@ -66,6 +66,10 @@ mkdir -p "$STAGE"
 { printf '%s\n' "$NEWVERLINE"; tail -n +2 "$STAGE/History.txt"; } > "$STAGE/History.txt.new"
 mv "$STAGE/History.txt.new" "$STAGE/History.txt"
 
+# Record the commit hash and date for getgit.cmake, which otherwise reports
+# hash 0 and date 1970 without a .git directory.
+git -C "$CLONE" show -s --format='%h %ct' HEAD > "$STAGE/.source-version"
+
 # --- Pack -------------------------------------------------------------------
 mkdir -p "$OUTDIR"
 ARCHIVE="$OUTDIR/domoticz_src_${MAJOR}.${BUILDNR}.tar.gz"
