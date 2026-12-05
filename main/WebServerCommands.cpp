@@ -193,14 +193,14 @@ namespace http
 			else if (std::find(sSwitcherCommands.begin(), sSwitcherCommands.end(), cparam) != sSwitcherCommands.end())
 			{
 				if (urights < URIGHTS_SWITCHER)
-					session.reply_status = reply::unauthorized;
+					session.reply_status = reply::forbidden;
 				else
 					bFoundAndAllowed = true;
 			}
 			else if (std::find(sAdminCommands.begin(), sAdminCommands.end(), cparam) != sAdminCommands.end())
 			{
 				if (urights < URIGHTS_ADMIN)
-					session.reply_status = reply::unauthorized;
+					session.reply_status = reply::forbidden;
 				else
 					bFoundAndAllowed = true;
 			}
