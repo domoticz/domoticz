@@ -601,6 +601,8 @@ bool CNetatmo::find_scopes()
 		return true;
 	if (m_scopes.find("presence_RWA") != std::string::npos)             //
 		return true;
+	if (m_scopes.find("cameraextnoc2_RWA") != std::string::npos)        //
+		return true;
 	if (m_scopes.find("carbonmonoxidedetector_RW") != std::string::npos)//
 		return true;
 	if (m_scopes.find("smokedetector_RW") != std::string::npos)         //
@@ -887,25 +889,7 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 					localtime_r(&now, &etime);
 			}
 		}
-		if ((mode == "home") || (mode == "manual"))
-		{
-			Json::Value json_data;
-			//json_data {"body":{"home":{"id":
-			json_data["home"]["id"] = Home_id;
-			json_data["home"]["rooms"][0]["id"] = roomNetatmoID;
-			json_data["home"]["rooms"][0]["cooling_setpoint_end_time"] = static_cast<Json::Int64>(end_time);  //Optional
-			// off home manual frostguard away
-			json_data["home"]["rooms"][0]["cooling_setpoint_mode"] = mode;
-			//json_data["home"]["rooms"][0]["therm_setpoint_fp"] = mode;
-			//json_data["home"]["rooms"][0]["therm_setpoint_mode"] = mode;
-			//json_data["home"]["rooms"][0]["therm_setpoint_temperature"] = temp;
-			home_data = "&";
-			//
-			_data = json_data.toStyledString();
-			Get_Response_API(NETYPE_SETSTATE, sResult, home_data, bRet, root, _data);
-			return bRet;
-		}
-		else if ((mode == "off") || (mode == "frostguard"))
+		if ((mode == "off") || (mode == "frostguard"))
 		{
 			// FrostGuard is set on the home
 			// https://api.netatmo.com/api/setthermmode?home_id=xxxxxxxxxxxxx&mode=hg
@@ -1179,7 +1163,7 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 		std::string _data;
 		std::string State;
 
-		if (type_module == "NOC")
+		if ((type_module == "NOC") || (type_module == "NOC2"))
 		{
 			std::string State;
 			switch (newState)
@@ -3573,7 +3557,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					}
 					if (!module["floodlight"].empty())
 					{
-						//Light Outdoor Camera Presence - NOC
+						//Light Outdoor Camera Presence - NOC NOC2
 						//      AUTO / ON / OFF
 						std::string lName = moduleName + " - Light";
 						bool bIsActive = module["is_local"].asBool();
@@ -4363,7 +4347,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					{
 						continue;
 					}
-					if ((type == "NACamera") || (type == "NCO") || (type == "NDB") || (type == "NOC") || (type == "NSD") || (type == "NIS") || (type == "NDL") || (type == "NPC"))
+					if ((type == "NACamera") || (type == "NCO") || (type == "NDB") || (type == "NOC") || (type == "NOC2") || (type == "NSD") || (type == "NIS") || (type == "NDL") || (type == "NPC"))
 					{
 						//Only use Get Events when correct device is presend
 						m_bPollGetEvents = true;
