@@ -2365,6 +2365,18 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor_message(const struct mosquit
 				}
 			}
 		}
+		if (
+			(pSensor->component_type == "sensor")
+			&& !pSensor->unit_of_measurement.empty()
+			)
+		{
+			//A sensor with a unit is numeric. "nan" (or "inf") is what ESPHome and others publish when
+			//there is no reading. Ignore it and keep the last good value, instead of storing it
+			char* pEnd = nullptr;
+			const double dValue = strtod(szValue.c_str(), &pEnd);
+			if ((pEnd != szValue.c_str()) && (*pEnd == 0) && !std::isfinite(dValue))
+				continue;
+		}
 		pSensor->last_value = szValue;
 		pSensor->last_received = mytime(nullptr);
 		pSensor->last_topic = topic;
