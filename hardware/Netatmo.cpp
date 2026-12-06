@@ -4254,7 +4254,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						int nValue = 0;
 						bool bUseOnOffAction = false;
 
-						UpdateValueInt(crcId, ID.c_str(), 0, pTypeGeneralSwitch, sTypeFan, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name)
+						UpdateValueInt(crcId, ID.c_str(), 0, pTypeGeneralSwitch, sTypeFan, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
 					}
 
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
