@@ -3289,6 +3289,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 				std::string Temp_outdoor = "0";
 
 				std::string vertical_fan_swing_mode = "0";
+				std::string horizontal_fan_swing_mode = "0";
 				std::string fan_setpoint_from = "0";
 				std::string fan_mode = "0";
 
@@ -3712,7 +3713,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					if (!module["horizontal_fan_swing_mode"].empty())
 					{
 						//manual
-						vertical_fan_swing_mode = module["horizontal_fan_swing_mode"].asString();
+						horizontal_fan_swing_mode = module["horizontal_fan_swing_mode"].asString();
 						//Debug(DEBUG_HARDWARE, "HomeStatus Module horizontal_fan_swing_mode [%s]", horizontal_fan_swing_mode);
 					}
 					if (!module["fan_speed"].empty())
@@ -4238,7 +4239,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						int nValue = 0;
 						bool bUseOnOffAction = false;
 
-						UpdateValueInt(crcId, ID.c_str(), 0, pTypeGeneral, sTypeFan, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
+						UpdateValueInt(0, ID.c_str(), 0, pTypeFan, sTypeOrcon, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
 					}
 
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
