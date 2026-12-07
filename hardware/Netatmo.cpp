@@ -943,6 +943,52 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		m_Room_mode[roomNetatmoID] = mode;
 		return bRet;
 	}
+	if ((int)(pCmd->LIGHTING2.unitcode) == 18)
+	{
+		// Recast raw data to get switch specific data
+		const _tGeneralSwitch* xcmd = reinterpret_cast<const _tGeneralSwitch*>(pdata);
+		std::string mode;
+		int uid = xcmd->id;       //switch ID
+		int selectorLevel = xcmd->level;
+		macID = m_DeviceModuleID[uid];
+		Type = m_Device_types[macID];
+		std::string roomNetatmoID = m_RoomIDs[macID];
+		std::string Home_id = m_DeviceHomeID[roomNetatmoID];      // Home_ID
+
+		Debug(DEBUG_HARDWARE, "Selector Airco %08X %s Home %s Type %s macID %s mode %s %d", uid, roomNetatmoID.c_str(), Home_id.c_str(), Type.c_str(), macID.c_str(), mode.c_str(), selectorLevel);
+		//_data = "{\"home\":{\"id\":\"" + Home_id + "\",\"rooms\":[{\"id\":\"" + module_id + "\",\"cooling_setpoint_mode\":\"" + "home" + "\"}]}}" ;
+		switch (selectorLevel)
+		{
+			case 0:
+				mode = "off";
+				break;
+			case 10:
+				mode = "manual";
+				break;
+			case 20:
+				mode = "auto";
+				break;
+			default:
+				Log(LOG_ERROR, "Netatmo: Invalid Airco Device state!");
+				return false;
+		}
+		Json::Value json_data;
+		//json_data {"body":{"home":{"id":
+		json_data["home"]["id"] = Home_id;
+		json_data["home"]["modules"][0]["id"] = macID;
+		json_data["home"]["modules"][0]["cooling_setpoint_mode"] = mode;
+		//json_data["home"]["modules"][0]["cooling_setpoint_temperature"] = temp;
+		_data = json_data.toStyledString();
+
+		home_data = "&";
+
+		Get_Response_API(NETYPE_SETSTATE, sResult, home_data, bRet, root, _data);
+		if (!bRet)
+		{
+			Log(LOG_ERROR, "Netatmo: Error setting Power Device !");
+			return false;
+		}
+	}
 	if (packettype == pTypeGeneralSwitch)
 	{
 		Log(LOG_STATUS, "Packettype pTypeGeneralSwitch ");
@@ -1219,6 +1265,7 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 		}
 		else if (type_module == "NLLF")
 		{
+			// Fan Device
 			bool State;
 			Json::Value json_data;
 			//json_data {"body":{"home":{"id":
@@ -1239,6 +1286,42 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 			case 20:
 				State = true;
 				json_data["home"]["modules"][0]["fan_speed"] = 2;        //The Fan is set to speedselection 2
+				break;
+			default:
+				Log(LOG_ERROR, "Netatmo: Invalid NLF Device state!");
+				return false;
+			}
+			//
+			_data = json_data.toStyledString();
+			//_data = "{\"home\":{\"id\":\"" + Home_id + "\",\"modules\":[{\"id\":\"" + module_id + "\",\"brightness\":\"" + _state + "\",\"bridge\":\"" + Device_bridge + "\"}]}}" ;
+		}
+		else if (type_module == "NAC")
+		{
+			// Fan AIRCO
+			bool State;
+			Json::Value json_data;
+			//json_data {"body":{"home":{"id":
+			json_data["home"]["id"] = Home_id;
+			json_data["home"]["modules"][0]["id"] = module_id;
+			json_data["home"]["modules"][0]["bridge"] = Device_bridge;
+
+			switch (newState)
+			{
+			case 0:
+				State = false;
+				json_data["home"]["modules"][0]["fan_speed"] = 0;        //The Fan is off (Not Supported by API)
+				break;
+			case 10:
+				State = true;
+				json_data["home"]["modules"][0]["fan_speed"] = 1;        //The Fan is set to speedselection 1
+				break;
+			case 20:
+				State = true;
+				json_data["home"]["modules"][0]["fan_speed"] = 2;        //The Fan is set to speedselection 2
+				break;
+			case 30:
+				State = true;
+				json_data["home"]["modules"][0]["fan_speed"] = 3;        //The Fan is set to speedselection 3
 				break;
 			default:
 				Log(LOG_ERROR, "Netatmo: Invalid NLF Device state!");
@@ -4242,31 +4325,42 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						bool bDropdown = true;
 						bool bHideOff = false;
 						std::string Selector;
+						std::string mode;
 
 						//Fan is preset with 3 speeds
 						if (fan_speed == 0)
-						{
 							nValue = 0;
-							Selector = "0";
-						}
 						else if (fan_speed == 1)
-						{
 							nValue = 10;
-							Selector = "10";
-						}
 						else if (fan_speed == 2)
-						{
 							nValue = 20;
-							Selector = "20";
-						}
 						else if (fan_speed == 3)
-						{
-							nValue = 30;
 							Selector = "30";
-						}
-						SendSelectorSwitch(crcId, 18, Selector, acName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
+						SendSelectorSwitch(crcId, NETATMO_PRESET_UNIT, Selector, acName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
 
-						UpdateValueInt(0, ID.c_str(), 0, pTypeGeneralSwitch, sSwitchTypeSelector, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
+						if (fan_mode == "off")
+							mode = "0";
+						else if (fan_mode == "manual")
+							mode = "10";
+						else if (fan_mode == "auto")
+							mode = "20";
+						//UpdateValueInt(0, ID.c_str(), 0, pTypeGeneralSwitch, sSwitchTypeSelector, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
+						SendSelectorSwitch(crcId, 18, mode, acName, Image, bDropdown, sValue, "", bHideOff, m_Name);   // No RF-level - Battery level visible
+						m_PowerDeviceID[crcId] = acName;
+						//m_PowerDeviceID[uid] m_LightDeviceID[uid]
+						
+						std::stringstream t_R;
+						t_R << room_temp;
+						t_R >> Temp;
+						float SP_temp;
+						if (!room_setpoint.empty())
+						{
+							SP_temp = std::stof(room_setpoint);
+						}
+						else
+							Log(LOG_ERROR, "NetatmoACcontroller: Error setpoint! - Check Battery/module Connection");
+						// Airco has Temp and hum
+						SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, hum, moduleName);
 					}
 
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
