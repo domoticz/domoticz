@@ -4238,6 +4238,10 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string sValue = "Off|manual|auto";
 						int nValue = 0;
 						bool bUseOnOffAction = false;
+						int Image = 23;
+						bool bDropdown = true;
+						bool bHideOff = false;
+						std::string Selector;
 
 						//Fan is preset with 3 speeds
 						if (fan_speed == 0)
@@ -4260,7 +4264,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							nValue = 30;
 							Selector = "30";
 						}
-						SendSelectorSwitch(crcId, 18, Selector, bName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
+						SendSelectorSwitch(crcId, 18, Selector, acName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
 
 						UpdateValueInt(0, ID.c_str(), 0, pTypeGeneralSwitch, sSwitchTypeSelector, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
 					}
