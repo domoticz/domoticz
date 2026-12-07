@@ -2374,7 +2374,7 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor_message(const struct mosquit
 			//and SQLite sorts it (as text) above every real number.
 			//"text" and "variable" units deliberately carry strings, so a literal "nan"/"inf" there
 			//is a valid value and must not be dropped.
-			std::string szUnit = pSensor->unit_of_measurement;
+			std::string szUnit = utf8_to_string(pSensor->unit_of_measurement);
 			stdlower(szUnit);
 			if (
 				!szUnit.empty()
