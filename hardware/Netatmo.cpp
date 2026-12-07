@@ -4239,7 +4239,30 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						int nValue = 0;
 						bool bUseOnOffAction = false;
 
-						UpdateValueInt(0, ID.c_str(), 0, pTypeFan, sTypeOrcon, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
+						//Fan is preset with 3 speeds
+						if (fan_speed == 0)
+						{
+							nValue = 0;
+							Selector = "0";
+						}
+						else if (fan_speed == 1)
+						{
+							nValue = 10;
+							Selector = "10";
+						}
+						else if (fan_speed == 2)
+						{
+							nValue = 20;
+							Selector = "20";
+						}
+						else if (fan_speed == 3)
+						{
+							nValue = 30;
+							Selector = "30";
+						}
+						SendSelectorSwitch(crcId, 18, Selector, bName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
+
+						UpdateValueInt(0, ID.c_str(), 0, pTypeGeneralSwitch, sSwitchTypeSelector, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
 					}
 
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
