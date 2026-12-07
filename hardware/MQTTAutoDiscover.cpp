@@ -10,6 +10,7 @@
 #include "../main/SQLHelper.h"
 #include "../main/WebServer.h"
 #include "../notifications/NotificationHelper.h"
+#include <cctype>
 #include <iostream>
 #include <mutex>
 #include <set>
@@ -2365,17 +2366,31 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor_message(const struct mosquit
 				}
 			}
 		}
-		if (
-			(pSensor->component_type == "sensor")
-			&& !pSensor->unit_of_measurement.empty()
-			)
+		if (pSensor->component_type == "sensor")
 		{
-			//A sensor with a unit is numeric. "nan" (or "inf") is what ESPHome and others publish when
-			//there is no reading. Ignore it and keep the last good value, instead of storing it
-			char* pEnd = nullptr;
-			const double dValue = strtod(szValue.c_str(), &pEnd);
-			if ((pEnd != szValue.c_str()) && (*pEnd == 0) && !std::isfinite(dValue))
-				continue;
+			//A sensor with a numeric unit should carry a finite number. "nan" (or "inf") is what
+			//ESPHome and others publish when there is no reading. Ignore it and keep the last good
+			//value, instead of storing it: a non-finite value corrupts the daily min/max/avg rollup
+			//and SQLite sorts it (as text) above every real number.
+			//"text" and "variable" units deliberately carry strings, so a literal "nan"/"inf" there
+			//is a valid value and must not be dropped.
+			std::string szUnit = pSensor->unit_of_measurement;
+			stdlower(szUnit);
+			if (
+				!szUnit.empty()
+				&& (szUnit != "text")
+				&& (szUnit != "variable")
+				)
+			{
+				char* pEnd = nullptr;
+				const double dValue = strtod(szValue.c_str(), &pEnd);
+				//skip trailing whitespace so "nan " and "inf\n" are caught as well: strtod stops
+				//before it, which would otherwise leave *pEnd != 0 and let the value through.
+				while ((*pEnd != 0) && (std::isspace(static_cast<unsigned char>(*pEnd)) != 0))
+					pEnd++;
+				if ((pEnd != szValue.c_str()) && (*pEnd == 0) && !std::isfinite(dValue))
+					continue;
+			}
 		}
 		pSensor->last_value = szValue;
 		pSensor->last_received = mytime(nullptr);
