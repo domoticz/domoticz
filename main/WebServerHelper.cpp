@@ -54,6 +54,15 @@ namespace http {
 
 		void CWebServerHelper::StopServers()
 		{
+			// Ask the WebSocket clients of all servers to close first, so they share
+			// one flush wait instead of one per server.
+			int closing = 0;
+			for (auto &it : serverCollection)
+			{
+				closing += it->CloseWebsockets(ws_close_code::going_away, "server shutting down");
+			}
+			if (closing > 0)
+				sleep_milliseconds(CWebServer::kWebsocketCloseFlushMs);
 			for (auto &it : serverCollection)
 			{
 				it->StopServer();
