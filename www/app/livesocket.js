@@ -199,7 +199,7 @@ define(['app.notifications', 'app.permissions', 'angular-websocket'], function (
 			a setup without a login) is retried only once, so it can never turn into a loop.
 		*/
 		function checkSession() {
-			$http.get('json.htm?type=command&param=getauth').then(function (response) {
+			$http.get('json.htm?type=command&param=getauth', { timeout: RECONNECT_DELAY_LONG }).then(function (response) {
 				if (!suspended) {
 					return;
 				}
