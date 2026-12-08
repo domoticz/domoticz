@@ -29,8 +29,12 @@ It starts its own Domoticz on a free port below 49151 with a throwaway database
 and userdata folder, so it never touches an existing installation. Only one
 Domoticz can run at a time on Windows. The run takes about two minutes, most of
 it waiting for the 20 second server ping.
+
+When an instance fails to start or one of its checks fails, its temporary folder
+is kept and the end of its logs is printed. Otherwise the folder is removed.
 """
 import base64
+import collections
 import json
 import os
 import random
@@ -55,6 +59,7 @@ PONG_TIMEOUT = 5          # seconds, passed to -wspongtimeout
 PING_INTERVAL = 20        # the server pings after this much silence
 DEFAULT_KEEP_TIME = 35    # a silent client must outlive ping + PONG_TIMEOUT by a margin
 RESET_COUNT = 200
+LOG_TAIL_LINES = 30
 
 OP_TEXT = 0x1
 OP_CLOSE = 0x8
@@ -103,14 +108,18 @@ START_TIMEOUT = 90        # seconds
 
 
 class Domoticz:
+    """One running instance. As a context manager it is stopped on exit, and its
+    temporary folder is kept when the block raised or a check in it failed."""
+
     def __init__(self, exe, extra_args=()):
+        self.failures_before = FAILURES
         for attempt in range(1, START_ATTEMPTS + 1):
             try:
                 self._start(exe, extra_args)
                 break
             except WebServerNotStarted as error:
                 print("  start attempt %d failed: %s" % (attempt, error), flush=True)
-                self.cleanup()
+                self.cleanup(keep=attempt == START_ATTEMPTS)
                 if attempt == START_ATTEMPTS:
                     raise
                 time.sleep(5)  # the single instance lock of the killed process
@@ -118,8 +127,14 @@ class Domoticz:
             self.http("type=command&param=setupwizardcreateadmin",
                       data={"username": "admin", "password": PASSWORD_MD5})
         except BaseException:
-            self.cleanup()
+            self.cleanup(keep=True)
             raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.cleanup(keep=exc_type is not None or FAILURES > self.failures_before)
 
     def _start(self, exe, extra_args):
         self.port = free_port()
@@ -134,16 +149,17 @@ class Domoticz:
                 # the handler life cycle messages are checked in this file
                 "-log", self.logfile, "-loglevel", "all", "-debuglevel", "webserver"]
         args += list(extra_args)
+        self.proc = None
         self.console = open(os.path.join(self.tmp, "console.log"), "w")
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0
-        self.proc = subprocess.Popen(args, cwd=root, stdout=self.console, stderr=subprocess.STDOUT,
-                                     creationflags=flags)
         try:
+            self.proc = subprocess.Popen(args, cwd=root, stdout=self.console, stderr=subprocess.STDOUT,
+                                         creationflags=flags)
             self._wait_ready()
         except WebServerNotStarted:
             raise
         except BaseException:
-            self.cleanup()
+            self.cleanup(keep=True)
             raise
 
     def _wait_ready(self):
@@ -220,8 +236,9 @@ class Domoticz:
         with open(self.logfile, encoding="utf-8", errors="replace") as f:
             return f.read()
 
-    def cleanup(self):
-        if self.proc.poll() is None:
+    def cleanup(self, keep=False):
+        """Stop the process, then remove the temporary folder unless it is kept."""
+        if self.proc is not None and self.proc.poll() is None:
             if self.request_stop():
                 try:
                     self.proc.wait(60)
@@ -231,7 +248,24 @@ class Domoticz:
                 self.proc.kill()
                 self.proc.wait(30)
         self.console.close()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        if keep:
+            self._print_logs()
+        else:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _print_logs(self):
+        print()
+        print("Temporary folder kept: %s" % self.tmp)
+        for name in ("domoticz.log", "console.log"):
+            print("--- last %d lines of %s ---" % (LOG_TAIL_LINES, name))
+            try:
+                with open(os.path.join(self.tmp, name), encoding="utf-8", errors="replace") as f:
+                    for line in collections.deque(f, LOG_TAIL_LINES):
+                        # any console encoding must be able to print it
+                        print(line.rstrip().encode("ascii", "backslashreplace").decode("ascii"))
+            except OSError as error:
+                print("not readable: %s" % error)
+        print("--- end of logs ---", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -681,8 +715,7 @@ def check_graceful_stop(dz):
 # ---------------------------------------------------------------------------
 def run_default_instance(exe):
     print("Default settings")
-    dz = Domoticz(exe)
-    try:
+    with Domoticz(exe) as dz:
         # opened first and left alone while the other checks run
         silent = WebSocket(dz.port, dz.login())
         silent_since = time.monotonic()
@@ -708,14 +741,11 @@ def run_default_instance(exe):
         check_reset_during_upgrade(dz, dz.login())
         check_trusted_network_stale_cookie(dz)
         check_graceful_stop(dz)
-    finally:
-        dz.cleanup()
 
 
 def run_pong_timeout_instance(exe):
     print("-wspongtimeout %d" % PONG_TIMEOUT)
-    dz = Domoticz(exe, ["-wspongtimeout", str(PONG_TIMEOUT)])
-    try:
+    with Domoticz(exe, ["-wspongtimeout", str(PONG_TIMEOUT)]) as dz:
         cookie = dz.login()
         silent = WebSocket(dz.port, cookie)
         answering = WebSocket(dz.port, cookie)
@@ -735,8 +765,6 @@ def run_pong_timeout_instance(exe):
                answering.is_open and answering.request_version(), answering.state())
         silent.close()
         answering.close()
-    finally:
-        dz.cleanup()
 
 
 def main():
