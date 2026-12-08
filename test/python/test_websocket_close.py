@@ -17,7 +17,7 @@ must stay connected, and so must a plugin_command within the 64 KiB limit as it 
 
 It also checks the optional -wspongtimeout switch (drops a client that does not
 answer pings; off by default) and that many upgrades reset right after the
-request leave the server healthy, with every handler cleaned up.
+request leave the server healthy, with every handler stopped and destroyed.
 
 Everything is done with raw sockets, no third party packages are needed.
 
@@ -413,10 +413,11 @@ class WebSocket:
 
 
 def check_rejected(name, ws, code):
-    """The client gets the close code and the connection is gone afterwards."""
+    """The client gets the close code, and the server then closes the TCP
+    connection while the client side is still open."""
     got = ws.wait_close_code()
     report("%s: close %d" % (name, code), got == code, ws.state())
-    report("%s: connection gone" % name, ws.wait_gone(), ws.state())
+    report("%s: server closes TCP, client still open" % name, ws.wait_gone(), ws.state())
     ws.close()
 
 
@@ -662,7 +663,7 @@ def check_raised_rights_keep_open(dz):
 
 
 def check_reset_during_upgrade(dz, cookie):
-    destroyed_before = dz.read_log().count("WebSocket: handler destroyed")
+    created_before = dz.read_log().count("WebSocket: handler created")
     host = "127.0.0.1:%d" % dz.port
     for i in range(RESET_COUNT):
         origin = "http://" + host if i % 4 else "http://evil.example"
@@ -677,17 +678,22 @@ def check_reset_during_upgrade(dz, cookie):
     report("after %d resets: server still serves a WebSocket" % RESET_COUNT, ws.request_version(), ws.state())
     ws.close()
 
-    # every connection of this run is closed now: each started handler must be stopped
+    # Every connection is closed now. A handler refused or reset before it was
+    # started never logs started or stopped, so creation is matched to destruction.
     end = time.monotonic() + 20
     while True:
         log = dz.read_log()
         started = log.count("WebSocket: handler started")
         stopped = log.count("WebSocket: handler stopped")
-        created = log.count("WebSocket: handler destroyed") - destroyed_before
-        if (started == stopped) or time.monotonic() > end:
+        created = log.count("WebSocket: handler created")
+        destroyed = log.count("WebSocket: handler destroyed")
+        if (started == stopped and created == destroyed) or time.monotonic() > end:
             break
         time.sleep(1)
-    report("after resets: handlers were actually created", created > 10, "destroyed=%d" % created)
+    report("after resets: handlers were actually created", created - created_before > 10,
+           "created=%d" % (created - created_before))
+    report("after resets: every created handler was destroyed", created == destroyed,
+           "created=%d destroyed=%d" % (created, destroyed))
     report("after resets: every started handler was stopped", started == stopped,
            "started=%d stopped=%d" % (started, stopped))
     report("after resets: process still running", dz.proc.poll() is None, "rc=%s" % dz.proc.returncode)

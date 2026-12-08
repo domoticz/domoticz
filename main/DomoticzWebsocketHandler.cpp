@@ -24,6 +24,7 @@ namespace http {
 			, myWebem(pWebem)
 			, m_Push(this)
 		{
+			_log.Debug(DEBUG_WEBSERVER, "WebSocket: handler created");
 		}
 
 		CDomoticzWebsocketHandler::~CDomoticzWebsocketHandler()
