@@ -98,6 +98,7 @@ namespace
 		"\t-debuglevel (combination of: all,normal,hardware,received,webserver,eventsystem,python,thread_id,sql,auth)\n"
 		"\t-notimestamps (do not prepend timestamps to logs; useful with syslog, etc.)\n"
 		"\t-php_cgi_path (for example /usr/bin/php-cgi)\n"
+		"\t-wspongtimeout seconds (drop a WebSocket client that does not answer a ping within this time, 1 - 300; default 0 = off)\n"
 #ifndef WIN32
 		"\t-daemon (run as background daemon)\n"
 		"\t-pidfile pid file location (for example /var/run/domoticz.pid)\n"
@@ -505,6 +506,18 @@ bool GetConfigBool(std::string szValue)
 	return (szValue == "yes");
 }
 
+// WebSocket pong timeout in seconds: 0 (off, the default) or 1 to 300.
+bool ParseWebsocketPongTimeout(const std::string &szValue, int &iSeconds)
+{
+	if (szValue.empty() || (szValue.find_first_not_of("0123456789") != std::string::npos) || (szValue.size() > 3))
+		return false;
+	int iValue = atoi(szValue.c_str());
+	if (iValue > 300)
+		return false;
+	iSeconds = iValue;
+	return true;
+}
+
 bool ParseConfigFile(const std::string &szConfigFile)
 {
 	std::ifstream infile;
@@ -634,6 +647,17 @@ bool ParseConfigFile(const std::string &szConfigFile)
 #ifdef WWW_ENABLE_SSL
 			secure_webserver_settings.vhostname = sLine;
 #endif
+		}
+		else if (szFlag == "ws_pong_timeout") {
+			int iSeconds = 0;
+			if (ParseWebsocketPongTimeout(sLine, iSeconds)) {
+				webserver_settings.ws_pong_timeout = iSeconds;
+#ifdef WWW_ENABLE_SSL
+				secure_webserver_settings.ws_pong_timeout = iSeconds;
+#endif
+			}
+			else
+				_log.Log(LOG_ERROR, "Config: invalid ws_pong_timeout '%s' (0 = off, or 1 - 300 seconds), ignored", sLine.c_str());
 		}
 		else if (szFlag == "app_path") {
 			szStartupFolder = sLine;
@@ -900,6 +924,16 @@ int main(int argc, char**argv)
 			}
 			webserver_settings.php_cgi_path = cmdLine.GetSafeArgument("-php_cgi_path", 0, "");
 		}
+		if (cmdLine.HasSwitch("-wspongtimeout"))
+		{
+			int iSeconds = 0;
+			if ((cmdLine.GetArgumentCount("-wspongtimeout") != 1) || !ParseWebsocketPongTimeout(cmdLine.GetSafeArgument("-wspongtimeout", 0, ""), iSeconds))
+			{
+				_log.Log(LOG_ERROR, "Please specify a valid WebSocket pong timeout (0 = off, or 1 - 300 seconds)");
+				return 1;
+			}
+			webserver_settings.ws_pong_timeout = iSeconds;
+		}
 		if (cmdLine.HasSwitch("-wwwroot"))
 		{
 			if (cmdLine.GetArgumentCount("-wwwroot") != 1)
@@ -943,6 +977,10 @@ int main(int argc, char**argv)
 		if (!webserver_settings.php_cgi_path.empty()) {
 			// php_cgi_path has to be equal
 			secure_webserver_settings.php_cgi_path = webserver_settings.php_cgi_path;
+		}
+		if (webserver_settings.ws_pong_timeout > 0) {
+			// The pong timeout has to be equal
+			secure_webserver_settings.ws_pong_timeout = webserver_settings.ws_pong_timeout;
 		}
 		if (cmdLine.HasSwitch("-sslcert"))
 		{

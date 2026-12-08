@@ -37,6 +37,10 @@ Two things it is careful about, both of which produce false results if ignored:
 It also probes the request-size limits, HTTP keep-alive behaviour, and the
 authenticated WebSocket API.
 
+### WebSocket closing
+
+`python/test_websocket_close.py` checks when the server closes the live WebSocket, with which status code, and when it must keep it open (`python test/python/test_websocket_close.py msbuild/x64/Debug/domoticz.exe`, about two minutes).
+
 ### Barometer history scale
 
 `python/test_barometer.py` checks that every barometer device type shows the

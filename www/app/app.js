@@ -260,7 +260,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 			}
 			return url.indexOf(window.location.origin + '/') === 0;
 		};
-		var logsOutUserOn401 = ['$q', '$location', 'permissions', function ($q, $location, permissions) {
+		var logsOutUserOn401 = ['$q', 'permissions', function ($q, permissions) {
 			return {
 				request: function (config) {
 					return config || $q.when(config);
@@ -273,17 +273,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 				},
 				responseError: function (response) {
 					if (response && response.status === 401 && isDomoticzRequest(response.config)) {
-						if (window.needsSetup) {
-							$location.path('/SetupWizard');
-						} else {
-							var permissionList = {
-								isloggedin: false,
-								rights: -1,
-								user: ''
-							};
-							permissions.setPermissions(permissionList);
-							$location.path('/Login');
-						}
+						permissions.endSession();
 						return $q.reject(response);
 					}
 					return $q.reject(response);

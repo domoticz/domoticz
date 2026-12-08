@@ -2904,8 +2904,16 @@ app.controller('myCtrl', function ($scope, $timeout, livesocket) {
 
 Only WebSocket sessions with at least <code>URIGHTS_SWITCHER</code> rights (the standard switch-permission
 level) may send inbound <code>plugin_command</code> frames.  Unauthenticated or viewer-only sessions
-receive a <code>Forbidden</code> error in the ack frame.  Payloads larger than 64 KiB are rejected
-before they reach the plugin queue.
+receive a <code>Forbidden</code> error in the ack frame.  The size limit applies to the complete message, after a
+fragmented message has been reassembled, not to each frame.  A message of up to 64 KiB (UTF-8 bytes) is accepted.
+A larger message is accepted only when its <code>data</code> alone (a string as is, anything else as compact JSON) is
+at most 64 KiB; otherwise it is rejected before it reaches the plugin queue: the sender gets a
+<code>Payload too large</code> ack and the connection is then closed with WebSocket status 1009.
+<code>livesocket.sendPluginCommand</code> does not send a message over 64 KiB.
+
+The web server also has its own limits: 1 MiB for a single frame and 4 MiB for a reassembled message.  Anything
+larger is rejected before the plugin command is processed, so there is no <code>Payload too large</code> ack; the
+connection is closed with WebSocket status 1009.
 
 ====Crash and lifecycle safety====
 

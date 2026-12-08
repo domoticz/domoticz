@@ -802,7 +802,14 @@ namespace http
 			try
 			{
 				if (m_pWebEm != nullptr)
+				{
+					// Tell clients why they are disconnected (1001) instead of a plain
+					// TCP close; already asked by CWebServerHelper::StopServers when
+					// all servers stop together.
+					if (CloseWebsockets(ws_close_code::going_away, "server shutting down") > 0)
+						sleep_milliseconds(kWebsocketCloseFlushMs);
 					m_pWebEm->Stop();
+				}
 				if (m_thread)
 				{
 					m_thread->join();
@@ -817,6 +824,19 @@ namespace http
 			catch (...)
 			{
 			}
+		}
+
+		int CWebServer::CloseWebsockets(const uint16_t code, const std::string& reason)
+		{
+			if (m_pWebEm == nullptr)
+				return 0;
+			int count = 0;
+			m_pWebEm->ForEachHandler([&count, code, &reason](IWebsocketHandler* pHandler) {
+				auto pDomoticzHandler = dynamic_cast<CDomoticzWebsocketHandler*>(pHandler);
+				if ((pDomoticzHandler != nullptr) && pDomoticzHandler->RequestClose(code, reason))
+					count++;
+			});
+			return count;
 		}
 
 		void CWebServer::SetWebCompressionMode(const _eWebCompressionMode gzmode)

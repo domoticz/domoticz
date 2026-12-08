@@ -36,6 +36,11 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 	~CWebServer() override;
 	bool StartServer(server_settings &settings, const std::string &serverpath, bool bIgnoreUsernamePassword);
 	void StopServer();
+	// Ask every open WebSocket connection to close with this status; returns how
+	// many were asked (connections already closing are not counted).
+	int CloseWebsockets(uint16_t code, const std::string &reason);
+	// Time the close frames get to go out before the server stops.
+	static constexpr int kWebsocketCloseFlushMs = 150;
 	// minRights is enforced by GetJSonPage before the handler runs. URIGHTS_VIEWER means any
 	// authenticated caller (or anyone, with bypassAuthentication); handlers may still check further.
 	void RegisterCommandCode(const char *idname, const webserver_response_function &ResponseFunction, _eUserRights minRights = URIGHTS_VIEWER, bool bypassAuthentication = false);
@@ -125,7 +130,7 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 	// the visible device idxs (possibly none).
 	bool GetUserVisibleDevices(const std::string &username, _eUserRights rights, std::set<uint64_t> &visibleIdxs);
 	bool IsDeviceVisibleToUser(const std::string &username, _eUserRights rights, uint64_t idx);
-	bool ResolveSharedDevicesUser(const std::string &username, unsigned long &userID, bool &bAllVisible);
+	static bool ResolveSharedDevicesUser(const std::string &username, unsigned long &userID, bool &bAllVisible);
 
 	// SessionStore interface
 	WebEmStoredSession GetSession(const std::string &sessionId) override;

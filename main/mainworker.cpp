@@ -570,6 +570,8 @@ bool MainWorker::GetSunSettings()
 void MainWorker::SetWebserverSettings(const http::server::server_settings& settings)
 {
 	m_webserver_settings.set(settings);
+	// set() copies only the address-related fields
+	m_webserver_settings.ws_pong_timeout = settings.ws_pong_timeout;
 }
 
 void MainWorker::SetIamserverSettings(const iamserver::iam_settings& iamsettings)
@@ -596,6 +598,8 @@ std::string MainWorker::GetSecureWebserverPort()
 void MainWorker::SetSecureWebserverSettings(const http::server::ssl_server_settings& ssl_settings)
 {
 	m_secure_webserver_settings.set(ssl_settings);
+	// set() copies only the address and certificate fields
+	m_secure_webserver_settings.ws_pong_timeout = ssl_settings.ws_pong_timeout;
 }
 #endif
 
