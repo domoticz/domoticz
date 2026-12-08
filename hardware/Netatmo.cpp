@@ -153,6 +153,7 @@ void CNetatmo::Init()
 	m_Room_mode.clear();
 	m_Room_setpoint.clear();
 	m_Room_Temp.clear();
+	m_Room_Hum.clear();
 	m_ModuleNames.clear();
 	m_ThermostatName.clear();
 	m_ModuleIDs.clear();
@@ -2190,6 +2191,9 @@ void CNetatmo::GetHomesDataDetails()
 							std::string macID = module["id"].asString();
 							std::string module_id;
 							std::string bridge;
+							std::string room_id;
+							std::string appliance_type;
+							std::string setup_date;
 							m_Device_types[macID] = type;
 							uint64_t moduleID = convert_mac(macID);
 							int Hardware_int = (int)moduleID;
@@ -2211,9 +2215,13 @@ void CNetatmo::GetHomesDataDetails()
 								module_id = device.asString();               //Multiple devices possible
 							}
 							roomNetatmoID = m_RoomIDs[macID];
-							std::string appliance_type = module["appliance_type"].asString();
-							std::string setup_date = module["setup_date"].asString();
-
+							if (!module["room_id"].empty())
+								room_id = module["room_id"].asString();
+							if (!module["appliance_type"].empty())
+								appliance_type = module["appliance_type"].asString();
+							if (!module["setup_date"].empty())
+								setup_date = module["setup_date"].asString();
+							//Debug(DEBUG_HARDWARE, "Homedata room %s %s - modules  %s in Home = %s" , room_id.c_str(), appliance_type.c_str(), macID.c_str(), homeID.c_str());
 							std::string roomName = m_RoomNames[roomNetatmoID];
 							std::string roomType = m_Types[roomNetatmoID];
 							std::string roomCategory = m_Module_category[macID];
@@ -3212,11 +3220,9 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 		{
 			if (!room["id"].empty())
 			{
-				int room_ID;
+				std::string room_ID;
 				std::stringstream room_id_str;
 				std::string roomNetatmoID = room["id"].asString();
-				room_id_str << roomNetatmoID;
-				room_id_str >> room_ID;
 				std::string roomName;
 				std::string room_temp;
 				std::string room_setpoint_str;
@@ -3234,6 +3240,12 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 				//SaveJson2Disk(room, std::string("./jsoncreated/room_") + roomName.c_str() + ".txt");
 				//*****************************************************************************//
 
+				if (!room["room_id"].empty())
+				{
+					room_ID = room["room_id"].asString();
+					m_Schedule_Names[roomNetatmoID] = room_ID;
+					Debug(DEBUG_HARDWARE, "room_ID %s %s hum = %s", roomName.c_str(), roomNetatmoID.c_str(), room_ID.c_str());
+				}
 				if (!room["reachable"].empty())
 				{
 					// True or False       Module disconnected or no battery
@@ -3251,6 +3263,12 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 				{
 
 				}
+				if (!room["humidity"].empty())
+				{
+					float room_hum = room["humidity"].asFloat();
+					m_Room_Hum[roomNetatmoID] = room_hum;
+					Debug(DEBUG_HARDWARE, "room_hum %s %s hum = %f ", roomName.c_str(), roomNetatmoID.c_str(), room_hum);
+				}
 				if (!room["therm_measured_temperature"].empty())
 				{
 					float room_measured = room["therm_measured_temperature"].asFloat();
@@ -3258,7 +3276,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					room_str << std::fixed << std::setprecision(2) << room_measured;
 					room_str >> room_temp;
 					m_Room_Temp[roomNetatmoID] = room_temp;
-					//Debug(DEBUG_HARDWARE, "room %s %stemp = %s °C - %f ", roomName.c_str(), roomNetatmoID.c_str(), room_temp.c_str(), room_measured);
+					//Debug(DEBUG_HARDWARE, "room %s %s temp = %s °C - %f ", roomName.c_str(), roomNetatmoID.c_str(), room_temp.c_str(), room_measured);
 				}
 				if (!room["therm_setpoint_temperature"].empty())
 				{
@@ -4314,12 +4332,13 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string room_mode = m_Room_mode[roomNetatmoID];
 						std::string room_temp = m_Room_Temp[roomNetatmoID];
 						nDevice.roomNetatmoID = roomNetatmoID;
-						std::string module_name = m_ThermostatName[module_id];
+						std::string room_id = m_ThermostatName[module_id];
 						std::string mac_NTDC = m_Room_mode[bridge];
 						std::string home_id = m_DeviceHomeID[roomNetatmoID];            // Home_ID
 						std::string index_homeid = m_ThermostatName[home_id];
 						std::string home_mode = m_Room_mode[home_id];
 						std::string sValue = "Off|manual|auto";
+						float room_hum = 0;
 						int nValue = 0;
 						bool bUseOnOffAction = false;
 						int Image = 23;
@@ -4328,6 +4347,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string Selector;
 						std::string mode;
 
+						//Debug(DEBUG_HARDWARE, "NAC %s %s %s %s", roomName.c_str(), room_id.c_str(), roomNetatmoID.c_str(), module_id.c_str());
 						//Fan is preset with 3 speeds
 						if (fan_speed == 0)
 							Selector = "0";
@@ -4353,7 +4373,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						SendSelectorSwitch(crcId, 18, mode, acName, Image, bDropdown, sValue, "", bHideOff, m_Name);   // No RF-level - Battery level visible
 						m_PowerDeviceID[crcId] = acName;
 						//m_PowerDeviceID[uid] m_LightDeviceID[uid]
-						
+
 						std::stringstream t_R;
 						t_R << room_temp;
 						t_R >> Temp;
@@ -4364,9 +4384,12 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						}
 						else
 							Log(LOG_ERROR, "NetatmoACcontroller: Error setpoint! - Check Battery/module Connection");
-						// Airco has Temp and hum
-						Debug(DEBUG_HARDWARE, "NAC uId %08X Temp %f Hum %f Setpoint %f %s %s", crcId, Temp, hum, SP_temp, home_id.c_str(), module_id.c_str());
-						SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, hum, moduleName);
+						// Airco has Temp and hum in Room Data
+						if (!roomNetatmoID.empty())
+							room_hum = m_Room_Hum[roomNetatmoID];
+
+						//Debug(DEBUG_HARDWARE, "NAC uId %08X Temp %f Hum %f Setpoint %f %s %s %s", crcId, Temp, room_hum, SP_temp, home_id.c_str(), module_id.c_str(), roomNetatmoID.c_str());
+						SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, room_hum, moduleName);
 					}
 
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
