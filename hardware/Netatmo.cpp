@@ -976,7 +976,7 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		//json_data {"body":{"home":{"id":
 		json_data["home"]["id"] = Home_id;
 		json_data["home"]["modules"][0]["id"] = macID;
-		json_data["home"]["modules"][0]["cooling_setpoint_mode"] = mode;
+		json_data["home"]["modules"][0]["fan_mode"] = mode;
 		//json_data["home"]["modules"][0]["cooling_setpoint_temperature"] = temp;
 		_data = json_data.toStyledString();
 
@@ -988,6 +988,7 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 			Log(LOG_ERROR, "Netatmo: Error setting Power Device !");
 			return false;
 		}
+		return bRet;
 	}
 	if (packettype == pTypeGeneralSwitch)
 	{
@@ -4329,13 +4330,15 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 
 						//Fan is preset with 3 speeds
 						if (fan_speed == 0)
-							nValue = 0;
+							Selector = "0";
 						else if (fan_speed == 1)
-							nValue = 10;
+							Selector = "10";
 						else if (fan_speed == 2)
-							nValue = 20;
+							Selector = "20";
 						else if (fan_speed == 3)
 							Selector = "30";
+						else
+							Log(LOG_ERROR, "NetatmoSelector: Error speed not available!");
 						SendSelectorSwitch(crcId, NETATMO_PRESET_UNIT, Selector, acName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
 
 						if (fan_mode == "off")
@@ -4344,6 +4347,8 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							mode = "10";
 						else if (fan_mode == "auto")
 							mode = "20";
+						else
+							Log(LOG_ERROR, "NetatmoSelector: Error mode not available!");
 						//UpdateValueInt(0, ID.c_str(), 0, pTypeGeneralSwitch, sSwitchTypeSelector, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
 						SendSelectorSwitch(crcId, 18, mode, acName, Image, bDropdown, sValue, "", bHideOff, m_Name);   // No RF-level - Battery level visible
 						m_PowerDeviceID[crcId] = acName;
@@ -4352,7 +4357,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::stringstream t_R;
 						t_R << room_temp;
 						t_R >> Temp;
-						float SP_temp;
+						float SP_temp = 0;
 						if (!room_setpoint.empty())
 						{
 							SP_temp = std::stof(room_setpoint);
@@ -4360,6 +4365,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						else
 							Log(LOG_ERROR, "NetatmoACcontroller: Error setpoint! - Check Battery/module Connection");
 						// Airco has Temp and hum
+						Debug(DEBUG_HARDWARE, "NAC uId %08X Temp %f Hum %f Setpoint %f %s %s", uId, Temp, hum, SP_temp, home_id.c_str(), module_id.c_str());
 						SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, hum, moduleName);
 					}
 
