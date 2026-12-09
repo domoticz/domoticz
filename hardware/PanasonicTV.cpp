@@ -756,7 +756,15 @@ void CPanasonicNode::SendCommand(const std::string& command)
 
 	else if (command == "On" || command == "on")
 	{
-		if (m_PowerOnSupported)
+		// The power key is a toggle, and the status from the last poll may be out of date: ask the TV.
+		// One in standby answers with an error, which is also what says that it can be turned on.
+		const std::string _volReply = handleWriteAndRead(buildXMLStringRendCtl("Get", "Volume"));
+		const bool bAnswered = (_volReply != "ERROR");
+		if (bAnswered && (handleMessage(_volReply) > -1))
+			return;
+		// Only press the key when the TV has just said that it is in standby. If it didn't answer, it
+		// may be on all the same, and the key would turn it off.
+		if (bAnswered && (_volReply.find("HTTP/1.1 400") != std::string::npos))
 			sPanasonicCall = buildXMLStringNetCtl("POWER-ONOFF");
 		else
 		{
