@@ -4016,6 +4016,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string home_id = m_DeviceHomeID[roomNetatmoID];            // Home_ID
 						std::string index_homeid = m_ThermostatName[home_id];
 						std::string home_mode = m_Room_mode[home_id];
+						bool hasValidSetpoint = false;
 
 						//integrated Selector Switch
 						//Debug(DEBUG_HARDWARE, "integrated Switch %s Room %s device %s | %s %s Bridge %s Home %s index %s mode %s", room_mode.c_str(), roomName.c_str(), roomNetatmoID.c_str(), module_id.c_str(), module_name.c_str(), bridge.c_str(), home_id.c_str(), index_homeid.c_str(), home_mode.c_str());
@@ -4044,7 +4045,6 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							catch (const std::exception&)
 							{
 								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
-								hasValidSetpoint = false;
 							}
 						}
 						else
@@ -4117,6 +4117,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string room_temp = m_Room_Temp[roomNetatmoID];
 						const uint8_t Unit = 7;
 						nDevice.roomNetatmoID = roomNetatmoID;
+						bool hasValidSetpoint = false;
 						//int sp_temp = stoi(room_setpoint);           // string to int
 
 						//Room Selector Switch
@@ -4147,7 +4148,6 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							catch (const std::exception&)
 							{
 								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
-								hasValidSetpoint = false;
 							}
 							if (hasValidSetpoint)
 								SendSetPointSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, moduleName);   // No RF-level
@@ -4379,6 +4379,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						bool bHideOff = false;
 						std::string Selector;
 						std::string mode;
+						bool hasValidSetpoint = false;
 
 						//Debug(DEBUG_HARDWARE, "NAC %s %s %s %s", roomName.c_str(), room_id.c_str(), roomNetatmoID.c_str(), module_id.c_str());
 						//Fan is preset with 3 speeds
@@ -4428,7 +4429,6 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							catch (const std::exception&)
 							{
 								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
-								hasValidSetpoint = false;
 							}
 						}
 						else
