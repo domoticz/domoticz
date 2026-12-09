@@ -956,7 +956,6 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		std::string roomNetatmoID = m_RoomIDs[macID];
 		std::string Home_id = m_DeviceHomeID[roomNetatmoID];      // Home_ID
 
-		Debug(DEBUG_HARDWARE, "Selector Airco %08X %s Home %s Type %s macID %s mode %s %d", uid, roomNetatmoID.c_str(), Home_id.c_str(), Type.c_str(), macID.c_str(), mode.c_str(), selectorLevel);
 		//_data = "{\"home\":{\"id\":\"" + Home_id + "\",\"rooms\":[{\"id\":\"" + module_id + "\",\"cooling_setpoint_mode\":\"" + "home" + "\"}]}}" ;
 		switch (selectorLevel)
 		{
@@ -973,6 +972,8 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 				Log(LOG_ERROR, "Netatmo: Invalid Airco Device state!");
 				return false;
 		}
+		Debug(DEBUG_HARDWARE, "Selector Airco %08X %s Home %s Type %s macID %s mode %s %d", uid, roomNetatmoID.c_str(), Home_id.c_str(), Type.c_str(), macID.c_str(), mode.c_str(), selectorLevel);
+
 		Json::Value json_data;
 		//json_data {"body":{"home":{"id":
 		json_data["home"]["id"] = Home_id;
@@ -3221,7 +3222,6 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 			if (!room["id"].empty())
 			{
 				std::string room_ID;
-				std::stringstream room_id_str;
 				std::string roomNetatmoID = room["id"].asString();
 				std::string roomName;
 				std::string room_temp;
@@ -4029,7 +4029,19 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						float SP_temp;
 						if (!room_setpoint.empty())
 						{
-							SP_temp = std::stof(room_setpoint);
+							try
+							{
+								size_t parsedChars = 0;
+								const float parsed = std::stof(room_setpoint, &parsedChars);
+								if (value.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos)
+									return false;
+
+								SP_temp = parsed;
+							}
+							catch (const std::exception&)
+							{
+								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
+							}
 						}
 						else
 							Log(LOG_ERROR, "NetatmoThermostat: Error setpoint! - Check Battery/module Connection");
@@ -4116,7 +4128,19 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						float SP_temp;
 						if (!room_setpoint.empty())
 						{
-							SP_temp = std::stof(room_setpoint);
+							try
+							{
+								size_t parsedChars = 0;
+								const float parsed = std::stof(room_setpoint, &parsedChars);
+								if (value.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos)
+									return false;
+
+								SP_temp = parsed;
+							}
+							catch (const std::exception&)
+							{
+								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
+							}
 							SendSetPointSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, moduleName);   // No RF-level
 						}
 						else
@@ -4380,7 +4404,19 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						float SP_temp = 0;
 						if (!room_setpoint.empty())
 						{
-							SP_temp = std::stof(room_setpoint);
+							try
+							{
+								size_t parsedChars = 0;
+								const float parsed = std::stof(room_setpoint, &parsedChars);
+								if (value.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos)
+									return false;
+
+								SP_temp = parsed;
+							}
+							catch (const std::exception&)
+							{
+								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
+							}
 						}
 						else
 							Log(LOG_ERROR, "NetatmoACcontroller: Error setpoint! - Check Battery/module Connection");
