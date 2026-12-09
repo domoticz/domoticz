@@ -4033,14 +4033,18 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							{
 								size_t parsedChars = 0;
 								const float parsed = std::stof(room_setpoint, &parsedChars);
-								if (value.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos)
-									return false;
+								const bool hasTrailingJunk = room_setpoint.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos;
 
-								SP_temp = parsed;
+								if (!hasTrailingJunk && std::isfinite(parsed))
+								{
+									SP_temp = parsed;
+									hasValidSetpoint = true;
+								}
 							}
 							catch (const std::exception&)
 							{
 								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
+								hasValidSetpoint = false;
 							}
 						}
 						else
@@ -4059,7 +4063,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::stringstream t_R;
 						t_R << room_temp;
 						t_R >> Temp;
-						if (!m_ThermostatName[module_id].empty() && !room_setpoint.empty())
+						if (!m_ThermostatName[module_id].empty() && hasValidSetpoint)
 						{
 							Debug(DEBUG_HARDWARE, "Thermostat Sensor Switch %s", moduleName.c_str());
 							SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, moduleName);
@@ -4132,16 +4136,21 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							{
 								size_t parsedChars = 0;
 								const float parsed = std::stof(room_setpoint, &parsedChars);
-								if (value.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos)
-									return false;
+								const bool hasTrailingJunk = room_setpoint.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos;
 
-								SP_temp = parsed;
+								if (!hasTrailingJunk && std::isfinite(parsed))
+								{
+									SP_temp = parsed;
+									hasValidSetpoint = true;
+								}
 							}
 							catch (const std::exception&)
 							{
 								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
+								hasValidSetpoint = false;
 							}
-							SendSetPointSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, moduleName);   // No RF-level
+							if (hasValidSetpoint)
+								SendSetPointSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, moduleName);   // No RF-level
 						}
 						else
 							Log(LOG_ERROR, "NetatmoThermostat: Error setpoint! - Check Battery/module Connection");
@@ -4408,14 +4417,18 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							{
 								size_t parsedChars = 0;
 								const float parsed = std::stof(room_setpoint, &parsedChars);
-								if (value.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos)
-									return false;
+								const bool hasTrailingJunk = room_setpoint.find_first_not_of(" \t\n\r\f\v", parsedChars) != std::string::npos;
 
-								SP_temp = parsed;
+								if (!hasTrailingJunk && std::isfinite(parsed))
+								{
+									SP_temp = parsed;
+									hasValidSetpoint = true;
+								}
 							}
 							catch (const std::exception&)
 							{
 								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
+								hasValidSetpoint = false;
 							}
 						}
 						else
@@ -4425,7 +4438,8 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							room_hum = m_Room_Hum[roomNetatmoID];
 
 						//Debug(DEBUG_HARDWARE, "NAC uId %08X Temp %f Hum %f Setpoint %f %s %s %s", crcId, Temp, room_hum, SP_temp, home_id.c_str(), module_id.c_str(), roomNetatmoID.c_str());
-						SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, room_hum, moduleName);
+						if (hasValidSetpoint)
+							SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, room_hum, moduleName);
 					}
 
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
