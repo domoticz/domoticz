@@ -1331,7 +1331,7 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 			{
 			case 0:
 				State = false;
-				json_data["home"]["modules"][0]["fan_speed"] = 0;        //The Fan is off (Not Supported by API)
+				json_data["home"]["modules"][0]["fan_speed"] = 0;        //The Fan is off
 				break;
 			case 10:
 				State = true;
@@ -1344,6 +1344,10 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 			case 30:
 				State = true;
 				json_data["home"]["modules"][0]["fan_speed"] = 3;        //The Fan is set to speedselection 3
+				break;
+			case 40:
+				State = true;
+				json_data["home"]["modules"][0]["fan_speed"] = 0;
 				break;
 			default:
 				Log(LOG_ERROR, "Netatmo: Invalid NLF Device state!");
@@ -3420,7 +3424,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 
 				std::time_t fan_end_time = 0;
 				bool ionflag = 0;
-				int fan_speed = 0;
+				std::string fan_speed = "0";
 				double powerflag = 0;
 				bool offload = 0;
 				int swlevel = 0;
@@ -3843,8 +3847,8 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					}
 					if (!module["fan_speed"].empty())
 					{
-						fan_speed = module["fan_speed"].asInt();
-						//Debug(DEBUG_HARDWARE, "HomeStatus Module fan_speed [%d]", fan_speed);
+						fan_speed = module["fan_speed"].asString();
+						//Debug(DEBUG_HARDWARE, "HomeStatus Module fan_speed [%s]", fan_speed);
 					}
 					if (!module["on"].empty())
 					{
@@ -4413,15 +4417,17 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						//Fan is preset with 3 speeds
 						if (control_mode == "heating")
 							Selector = "0";
-						else if (fan_speed == 1)
+						else if (fan_speed == "1")
 							Selector = "10";
-						else if (fan_speed == 2)
+						else if (fan_speed == "2")
 							Selector = "20";
-						else if (fan_speed == 3)
+						else if (fan_speed == "3")
 							Selector = "30";
+						else if (fan_speed == "auto")
+							Selector = "40";
 						else
 							Log(LOG_ERROR, "NetatmoSelector: Error speed not available!");
-						SendSelectorSwitch(crcId, NETATMO_PRESET_UNIT, Selector, acName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
+						SendSelectorSwitch(crcId, NETATMO_PRESET_UNIT, Selector, acName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed|Auto", "", bHideOff, m_Name);   // No RF-level - Battery level visible
 
 						// NAC-device is Off when Home is in heating schedule
 						if (control_mode == "heating")
@@ -4525,17 +4531,17 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string Selector;
 						//SendGeneralSwitch(crcId, ChildID, batteryLevel, 1, fan_speed, bName, m_Name, mrf_status);
 						//Fan is preset with 2 speeds
-						if (fan_speed == 0)
+						if (fan_speed == "0")
 						{
 							nValue = 0;
 							Selector = "0";
 						}
-						else if (fan_speed == 1)
+						else if (fan_speed == "1")
 						{
 							nValue = 10;
 							Selector = "10";
 						}
-						else if (fan_speed == 2)
+						else if (fan_speed == "2")
 						{
 							nValue = 20;
 							Selector = "20";
