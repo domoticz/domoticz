@@ -2242,6 +2242,8 @@ void CNetatmo::GetHomesDataDetails()
 							if (!module["setup_date"].empty())
 								setup_date = module["setup_date"].asString();
 							//Debug(DEBUG_HARDWARE, "Homedata room %s %s - modules  %s in Home = %s" , room_id.c_str(), appliance_type.c_str(), macID.c_str(), homeID.c_str());
+							if (type == "NAC")
+								m_DeviceHomeID[room_id] = homeID;
 							std::string roomName = m_RoomNames[roomNetatmoID];
 							std::string roomType = m_Types[roomNetatmoID];
 							std::string roomCategory = m_Module_category[macID];
@@ -4391,7 +4393,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string home_id = m_DeviceHomeID[roomNetatmoID];            // Home_ID
 						std::string index_homeid = m_ThermostatName[home_id];
 						std::string home_mode = m_Room_mode[home_id];
-						std::string control_mode;
+						std::string control_mode = "0";
 						std::string sValue = "Off|manual|auto";
 						int nValue = 0;
 						bool bUseOnOffAction = false;
@@ -4399,15 +4401,15 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						bool bDropdown = true;
 						bool bHideOff = false;
 						std::string Selector;
-						std::string mode;
+						std::string mode = "0";
 						bool hasValidSetpoint = false;
-						if (m_Module_category[home_id].empty())
+						if (!m_Module_category[home_id].empty())
 						{
 							// heating - cooling - auto
 							control_mode = m_Module_category[home_id];
 						}
 
-						//Debug(DEBUG_HARDWARE, "NAC %s %s %s %s", roomName.c_str(), room_id.c_str(), roomNetatmoID.c_str(), module_id.c_str());
+						//Debug(DEBUG_HARDWARE, "NAC name %s %s %s %s %s", roomName.c_str(), roomNetatmoID.c_str(), home_id.c_str(), module_id.c_str(), control_mode.c_str());
 						//Fan is preset with 3 speeds
 						if (control_mode == "heating")
 							Selector = "0";
