@@ -244,6 +244,9 @@ bool CEvohomeWeb::WriteToHardware(const char* pdata, const unsigned char length)
 		return false;
 
 	m_lastconnect = 0;
+	_tEVOHOME1 tmode;
+	if (m_tcs && ControllerModeFromSwitch(pdata, length, (unsigned int)(strtod(m_tcs->systemId.c_str(), nullptr)) & 0xFFFFFF, tmode))
+		return SetSystemMode(tmode.status);
 	switch (pdata[1])
 	{
 	case pTypeEvohome:
@@ -521,7 +524,7 @@ void CEvohomeWeb::DecodeControllerMode(temperatureControlSystem* tcs)
 	RFX_SETID3(ID, tsen.id1, tsen.id2, tsen.id3);
 	tsen.mode = 0; // web API does not support temp override of controller mode
 	tsen.status = sysmode;
-	sDecodeRXMessage(this, (const unsigned char*)&tsen, "Controller mode", -1, nullptr);
+	SendControllerMode(tsen, "Controller mode");
 
 	if (GetControllerName().empty() || m_updatedev)
 	{
@@ -544,6 +547,16 @@ void CEvohomeWeb::DecodeControllerMode(temperatureControlSystem* tcs)
 			std::string sLastUpdate = TimeToString(nullptr, TF_DateTime);
 			// also wipe StrParam1 - we do not also want to call the old (python) script when changing system mode
 			m_sql.safe_query("UPDATE DeviceStatus SET Name='%q', LastUpdate='%q', StrParam1='' WHERE HardwareID=%d AND DeviceID='%s'", devname.c_str(), sLastUpdate.c_str(), this->m_HwdID, tcs->systemId.c_str());
+		}
+
+		// The controller as a selector switch has the same ID, but written as a switch has it
+		const unsigned int nSelectorID = (unsigned int)ID & 0xFFFFFF;
+		result = m_sql.safe_query("SELECT Name FROM DeviceStatus WHERE HardwareID=%d AND DeviceID='%08X' AND Unit=0 AND Type=%d", this->m_HwdID, nSelectorID, (int)pTypeGeneralSwitch);
+		if (!result.empty() && (result[0][0] != devname))
+		{
+			std::string sLastUpdate = TimeToString(nullptr, TF_DateTime);
+			m_sql.safe_query("UPDATE DeviceStatus SET Name='%q', LastUpdate='%q' WHERE HardwareID=%d AND DeviceID='%08X' AND Unit=0 AND Type=%d", devname.c_str(), sLastUpdate.c_str(),
+					 this->m_HwdID, nSelectorID, (int)pTypeGeneralSwitch);
 		}
 	}
 }

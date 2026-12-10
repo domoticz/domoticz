@@ -145,6 +145,12 @@ bool CEvohomeRadio::StartHardware()
 
 	std::vector<std::vector<std::string> > result;
 	result = m_sql.safe_query("SELECT Name,DeviceID,nValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d)", m_HwdID, (int)pTypeEvohome);
+	if (result.empty())
+	{
+		// The controller as a selector switch: its level is ten times the mode
+		result = m_sql.safe_query("SELECT Name,DeviceID,CAST(sValue AS INTEGER)/10 FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d) AND (SubType==%d)",
+					  m_HwdID, (int)pTypeGeneralSwitch, (int)sSwitchTypeSelector);
+	}
 
 	// What is stored is the mode as Domoticz numbers them, and what is kept here is as the controller does
 	auto StoredMode = [](const std::string &sMode) {
@@ -225,6 +231,9 @@ bool CEvohomeRadio::WriteToHardware(const char* pdata, const unsigned char lengt
 {
 	if (!pdata)
 		return false;
+	_tEVOHOME1 tmode;
+	if (ControllerModeFromSwitch(pdata, length, GetControllerID(), tmode))
+		return WriteToHardware((const char *)&tmode, sizeof(tmode));
 	switch (static_cast<uint8_t>(pdata[1]))
 	{
 	case pTypeEvohome:
@@ -1270,7 +1279,7 @@ bool CEvohomeRadio::DecodeControllerMode(CEvohomeMsg& msg)//2E04
 	CEvohomeDateTime::DecodeDateTime(tsen, msg.payload, 1);
 	tsen.mode = msg.payload[7];//1 is tmp 0 is perm
 	Debug(DEBUG_HARDWARE, "%s: Setting: (%d=%s) (%d=%s) %s", tag, tsen.status, GetControllerModeName(tsen.status), tsen.mode, tsen.mode ? "Temporary" : "Permanent", CEvohomeDateTime::GetStrDate(tsen).c_str());
-	sDecodeRXMessage(this, (const unsigned char *)&tsen, "Controller Mode", -1, nullptr);
+	SendControllerMode(tsen, "Controller Mode");
 
 	if (SetControllerMode((uint8_t)nControllerMode))//if only the until time changed we should be ok as the unit will broadcast a new controller mode when the current mode ends
 		RequestZoneState();//This can conflict with our startup polling but will still succeed ok
