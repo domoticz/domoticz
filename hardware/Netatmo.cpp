@@ -4526,6 +4526,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string bName = moduleName + " - Fan";
 						int ChildID = 0;
 						int Image = 7;
+						int fan_sensor = 0;
 						bool bDropdown = true;
 						bool bHideOff = true;
 						std::string Selector;
@@ -4533,22 +4534,22 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						//Fan is preset with 2 speeds
 						if (fan_speed == "0")
 						{
-							nValue = 0;
+							fan_sensor = 0;
 							Selector = "0";
 						}
 						else if (fan_speed == "1")
 						{
-							nValue = 10;
+							fan_sensor = 1;
 							Selector = "10";
 						}
 						else if (fan_speed == "2")
 						{
-							nValue = 20;
+							fan_sensor = 2;
 							Selector = "20";
 						}
 						SendSelectorSwitch(crcId, NETATMO_PRESET_UNIT, Selector, bName, Image, bDropdown, "Off|Low Speed|High Speed", "", bHideOff, m_Name);   // No RF-level - Battery level visible
 
-						SendFanSensor(crcId, batteryLevel, fan_speed, bName);
+						SendFanSensor(crcId, batteryLevel, fan_sensor, bName);
 
 						std::string cName = moduleName + " - Kwh";
 						// Calculation mTotal kWh - TODO
