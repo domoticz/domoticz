@@ -954,10 +954,11 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		macID = m_DeviceModuleID[uid];
 		Type = m_Device_types[macID];
 		std::string roomNetatmoID = m_RoomIDs[macID];
-		std::string schedule_Id = m_ScheduleID_s[Home_id][selectorLevel];
 		std::string Home_id = m_DeviceHomeID[roomNetatmoID];      // Home_ID
+		std::string schedule_Id = m_ScheduleID_s[Home_id][selectorLevel];
 		std::map<int, std::string> Schedule_ID = m_ScheduleID_s[Home_id];
 		std::string schedule_id;
+		std::string Schedule_name;
 
 		for (std::map<int, std::string>::const_iterator itt = Schedule_ID.begin(); itt != Schedule_ID.end(); ++itt)
 		{
@@ -4400,10 +4401,10 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string Selector;
 						std::string mode;
 						bool hasValidSetpoint = false;
-						if (m_Module_category[homeID].empty())
+						if (m_Module_category[home_id].empty())
 						{
 							// heating - cooling - auto
-							control_mode = m_Module_category[homeID];
+							control_mode = m_Module_category[home_id];
 						}
 
 						//Debug(DEBUG_HARDWARE, "NAC %s %s %s %s", roomName.c_str(), room_id.c_str(), roomNetatmoID.c_str(), module_id.c_str());
@@ -4465,10 +4466,10 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						const auto roomHumidity = m_Room_Hum.find(roomNetatmoID);
 						{
 							if (roomHumidity != m_Room_Hum.end())
-+								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, roomHumidity->second, moduleName);
-+							else
-+								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, moduleName);
-+						}						
+								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, roomHumidity->second, moduleName);
+							else
+								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, moduleName);
+						}
 					}
 
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
