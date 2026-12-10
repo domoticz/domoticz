@@ -146,6 +146,12 @@ bool CEvohomeRadio::StartHardware()
 	std::vector<std::vector<std::string> > result;
 	result = m_sql.safe_query("SELECT Name,DeviceID,nValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d)", m_HwdID, (int)pTypeEvohome);
 
+	// What is stored is the mode as Domoticz numbers them, and what is kept here is as the controller does
+	auto StoredMode = [](const std::string &sMode) {
+		const int nMode = atoi(sMode.c_str());
+		return (nMode >= 0 && nMode < 6) ? m_dczToEvoControllerMode[nMode] : static_cast<uint8_t>(0);
+	};
+
 	// A controller ID entered on the hardware settings page always takes precedence, so it can override a stale or
 	// wrongly auto-detected controller DeviceID stored from an earlier run (for example when more than one controller
 	// is in RF range). Without this, a stored DeviceID would be used instead and the manual entry would be ignored.
@@ -154,7 +160,7 @@ bool CEvohomeRadio::StartHardware()
 		SetControllerID(m_UControllerID);
 		Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
 		if (!result.empty())
-			m_nControllerMode = (uint8_t)atoi(result[0][2].c_str());
+			m_nControllerMode = StoredMode(result[0][2]);
 	}
 	else if (!result.empty())
 	{
@@ -169,7 +175,7 @@ bool CEvohomeRadio::StartHardware()
 		}
 		else
 			SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
-		m_nControllerMode = (uint8_t)atoi(sd[2].c_str());
+		m_nControllerMode = StoredMode(sd[2]);
 	}
 	else
 		SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
