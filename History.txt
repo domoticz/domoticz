@@ -27,6 +27,7 @@ Version 2026.xxxx
 - Changed: Web interface, the live connection now closes cleanly: you are sent to the login page when your session ends and the page reconnects after a server restart; if 'Allowed CORS origins' is filled in, only your own address and the listed ones can open the live connection (behind a reverse proxy, add your public address); the new -wspongtimeout option (or ws_pong_timeout in the configuration file, off by default) removes connections that stopped responding
 - Fixed: 1-Wire, a DS2423 counter that could not be read is no longer reported as a huge counter value (#7064)
 - Fixed: AccuWeather, missing or invalid measurements are no longer reported as 0 (#7066)
+- Fixed: Alexa, a user with only viewer rights can no longer activate scenes and groups; scene control now needs switcher rights, as in the web interface
 - Fixed: Alexa, ReportState now includes the color of RGB dimmers; the check on the stored color was inverted
 - Fixed: Barometer, the history of Temp+Hum+Baro sensors was 10 times too high after upgrading to 2026.x; an upgrade step had wrongly multiplied the stored day values, they are now restored automatically
 - Fixed: Barometer, thermostats with a barometer (Temp/Baro/Setpoint and Temp/Hum/Baro/Setpoint) show the pressure in the week, month and year graphs, and in the device list also when the value was set without a forecast (for example with the JSON API)
@@ -95,6 +96,8 @@ Version 2026.xxxx
 - Fixed: Nefit Easy, switching the hot water mode sent its second request to a malformed URL
 - Fixed: Netatmo, an error response from Netatmo (like 'Service temporarily unavailable') while refreshing the access token stopped Domoticz; the error is logged and the hardware retries later, and any other unexpected response is handled the same way (#7184)
 - Fixed: Netatmo, changing the setpoint of a Smart Modulating Thermostat (OTM) now actually changes the heating target; it was sent as a cooling setpoint, which a heating thermostat accepts but ignores, so nothing happened (#7213)
+- Fixed: OAuth2, a code issued with a PKCE challenge can no longer be redeemed without the matching code verifier, and public clients must now use PKCE with S256
+- Fixed: OAuth2, the password grant now asks for the one-time passcode (totp) of users that have 2FA enabled
 - Fixed: OpenTherm Gateway, a truncated or corrupted line from the gateway (for example over an unstable WiFi connection) stopped Domoticz; the line is now logged and skipped (#7186, thanks Elmervc)
 - Fixed: OpenWebNet USB, sending a command could deadlock because the receive lock was held while waiting for the reply
 - Fixed: OpenZWave, switches and sensors that report a Byte value are created with their actual state instead of Off
