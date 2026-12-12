@@ -960,16 +960,21 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		std::string schedule_id;
 		std::string Schedule_name;
 		std::string i_name;
+		std::string s_mode;
+		// home / manual / away / frostguard mode / off
 		switch (selectorLevel)
 		{
 			case 0:
 				mode = "off";
+				s_mode = "off";
 				break;
 			case 10:
 				mode = "cooling";
+				s_mode = "cooling";
 				break;
 			case 20:
 				mode = "auto";
+				s_mode = "home";
 				break;
 			default:
 				Log(LOG_ERROR, "Netatmo: Invalid Airco Device state!");
@@ -1005,15 +1010,15 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 			return false;
 		}
 		//_data = "{\"home\":{\"id\":\"" + Home_id + "\",\"rooms\":[{\"id\":\"" + module_id + "\",\"cooling_setpoint_mode\":\"" + "home" + "\"}]}}" ;
-		
-		Debug(DEBUG_HARDWARE, "Selector Airco mode %08X %s Home %s Type %s macID %s mode %s %d", uid, roomNetatmoID.c_str(), Home_id.c_str(), Type.c_str(), macID.c_str(), mode.c_str(), selectorLevel);
+		std::string setpoint_prefix = mode + "_setpoint_";
+		//Debug(DEBUG_HARDWARE, "Selector Airco mode %08X %s Home %s Type %s macID %s mode %s %d", uid, roomNetatmoID.c_str(), Home_id.c_str(), Type.c_str(), macID.c_str(), mode.c_str(), selectorLevel);
 
 		Json::Value json_data;
 		//json_data {"body":{"home":{"id":
 		json_data["home"]["id"] = Home_id;
-		json_data["home"]["temperature_control_mode"] = mode;
 		json_data["home"]["modules"][0]["id"] = macID;
-		json_data["home"]["rooms"][0][setpoint_prefix + "mode"] = mode;
+		json_data["home"]["rooms"][0][setpoint_prefix + "mode"] = s_mode;
+		//json_data["home"]["temperature_control_mode"] = mode;
 		//json_data["home"]["modules"][0]["fan_mode"] = mode;
 		//json_data["home"]["modules"][0]["cooling_setpoint_temperature"] = temp;
 		_data = json_data.toStyledString();
