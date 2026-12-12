@@ -93,7 +93,7 @@ void CEvohomeBase::SendControllerMode(const _tEVOHOME1 &tsen, const char *szName
 	const std::string szOptions = m_sql.FormatDeviceOptions(
 		m_sql.BuildDeviceOptions("SelectorStyle:1;LevelNames:" + szLevelNames + ";LevelOffHidden:false;LevelActions:", false));
 	// A glyph for Normal, which is the selector being off, and another for all the other modes
-	const char *szIcon = R"({"on":"fa-solid fa-sliders","off":"fa-solid fa-house-user"})";
+	const char *szIcon = R"({"t":"fa","on":"fa-solid fa-sliders","off":"fa-solid fa-house-user"})";
 	m_sql.safe_query("UPDATE DeviceStatus SET Name='%q', SwitchType=%d, Icon='%q', Options='%q' WHERE (HardwareID==%d) AND (DeviceID=='%08X') AND (Unit==0) AND (Type==%d)",
 			 szDevName.c_str(), (int)STYPE_Selector, szIcon, szOptions.c_str(), m_HwdID, nID, (int)pTypeGeneralSwitch);
 }
