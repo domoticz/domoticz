@@ -22,6 +22,7 @@
 #pragma once
 
 #include "DomoticzHardware.h"
+#include "hardwaretypes.h"
 #include <condition_variable>
 
 #define RFX_SETID3(ID, id1, id2, id3)                                                                                                                                                                  \
@@ -775,6 +776,12 @@ class CEvohomeBase : public CDomoticzHardwareBase
 	static const char *GetControllerModeName(uint8_t nControllerMode);
 	static const char *GetWebAPIModeName(uint8_t nControllerMode);
 	static const char *GetZoneModeName(uint8_t nZoneMode);
+
+	// The controller mode is a selector switch, with a level for each mode: ten times the mode. An installation
+	// which already has the controller as an Evohome device of its own keeps that instead.
+	bool HasLegacyControllerDevice();
+	void SendControllerMode(const _tEVOHOME1 &tsen, const char *szName);
+	static bool ControllerModeFromSwitch(const char *pdata, unsigned char length, unsigned int nControllerID, _tEVOHOME1 &tsen);
 #ifdef __GNUC__
 		__attribute__((format(printf, 3, 4)))
 #endif

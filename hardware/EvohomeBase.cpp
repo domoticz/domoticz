@@ -23,6 +23,7 @@
 #include "../main/Logger.h"
 #include "hardwaretypes.h"
 #include "../main/SQLHelper.h"
+#include "../main/mainworker.h"
 #include "../main/WebServer.h"
 #include <json/json.h>
 
@@ -39,6 +40,87 @@ bool CEvohomeBase::m_bDebug=false;
 constexpr std::array<const char *, 7> CEvohomeBase::m_szControllerMode{ "Normal", "Economy", "Away", "Day Off", "Custom", "Heating Off", "Unknown" };
 constexpr std::array<const char *, 7> CEvohomeBase::m_szWebAPIMode{ "Auto", "AutoWithEco", "Away", "DayOff", "Custom", "HeatingOff", "Unknown" };
 constexpr std::array<const char *, 7> CEvohomeBase::m_szZoneMode{ "Auto", "PermanentOverride", "TemporaryOverride", "OpenWindow", "LocalOverride", "RemoteOverride", "Unknown" };
+
+bool CEvohomeBase::HasLegacyControllerDevice()
+{
+	auto result = m_sql.safe_query("SELECT ID FROM DeviceStatus WHERE (HardwareID==%d) AND (Type==%d)", m_HwdID, (int)pTypeEvohome);
+	return !result.empty();
+}
+
+void CEvohomeBase::SendControllerMode(const _tEVOHOME1 &tsen, const char *szName)
+{
+	if (HasLegacyControllerDevice())
+	{
+		sDecodeRXMessage(this, (const unsigned char *)&tsen, szName, -1, nullptr);
+		return;
+	}
+	if (tsen.status > cmEvoHeatingOff)
+		return;
+
+	const int nID = (int)RFX_GETID3(tsen.id1, tsen.id2, tsen.id3);
+	const int nLevel = tsen.status * 10;
+
+	// The controller says what mode it is in every so often. Only a change is worth an entry in the log.
+	auto result = m_sql.safe_query("SELECT sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%08X') AND (Unit==0) AND (Type==%d)",
+				       m_HwdID, nID, (int)pTypeGeneralSwitch);
+	if (!result.empty() && atoi(result[0][0].c_str()) == nLevel)
+		return;
+
+	_tGeneralSwitch xcmd;
+	xcmd.len = sizeof(_tGeneralSwitch) - 1;
+	xcmd.type = pTypeGeneralSwitch;
+	xcmd.subtype = sSwitchTypeSelector;
+	xcmd.id = nID;
+	xcmd.unitcode = 0;
+	xcmd.level = static_cast<uint8_t>(nLevel);
+	xcmd.cmnd = nLevel ? gswitch_sSetLevel : gswitch_sOff;
+
+	std::string szDevName = GetControllerName();
+	if (szDevName.empty())
+		szDevName = "Evohome";
+	m_mainworker.PushAndWaitRxMessage(this, (const unsigned char *)&xcmd, szDevName.c_str(), 255, nullptr);
+	if (!result.empty())
+		return;
+
+	// It has just been created, as a plain switch
+	std::string szLevelNames;
+	for (uint8_t nMode = cmEvoAuto; nMode <= cmEvoHeatingOff; nMode++)
+	{
+		if (nMode)
+			szLevelNames += "|";
+		szLevelNames += GetControllerModeName(nMode);
+	}
+	const std::string szOptions = m_sql.FormatDeviceOptions(
+		m_sql.BuildDeviceOptions("SelectorStyle:1;LevelNames:" + szLevelNames + ";LevelOffHidden:false;LevelActions:", false));
+	// A glyph for Normal, which is the selector being off, and another for all the other modes
+	const char *szIcon = R"({"on":"fa-solid fa-sliders","off":"fa-solid fa-house-user"})";
+	m_sql.safe_query("UPDATE DeviceStatus SET Name='%q', SwitchType=%d, Icon='%q', Options='%q' WHERE (HardwareID==%d) AND (DeviceID=='%08X') AND (Unit==0) AND (Type==%d)",
+			 szDevName.c_str(), (int)STYPE_Selector, szIcon, szOptions.c_str(), m_HwdID, nID, (int)pTypeGeneralSwitch);
+}
+
+// A command for the selector switch, as the command for the controller which the hardware knows what to do with.
+// The hardware may have other selector switches: this is the one with the ID of the controller, and unit 0.
+bool CEvohomeBase::ControllerModeFromSwitch(const char *pdata, const unsigned char length, const unsigned int nControllerID, _tEVOHOME1 &tsen)
+{
+	if (!pdata || length < sizeof(_tGeneralSwitch) || static_cast<uint8_t>(pdata[1]) != pTypeGeneralSwitch)
+		return false;
+	const _tGeneralSwitch *pSwitch = reinterpret_cast<const _tGeneralSwitch *>(pdata);
+	if (pSwitch->subtype != sSwitchTypeSelector || pSwitch->unitcode != 0 || static_cast<unsigned int>(pSwitch->id) != nControllerID)
+		return false;
+	const int nMode = (pSwitch->cmnd == gswitch_sOff) ? cmEvoAuto : pSwitch->level / 10;
+	if (nMode > cmEvoHeatingOff)
+		return false;
+
+	memset(&tsen, 0, sizeof(_tEVOHOME1));
+	tsen.len = sizeof(_tEVOHOME1) - 1;
+	tsen.type = pTypeEvohome;
+	tsen.subtype = sTypeEvohome;
+	RFX_SETID3(pSwitch->id, tsen.id1, tsen.id2, tsen.id3);
+	tsen.action = 1;
+	tsen.status = static_cast<uint8_t>(nMode);
+	tsen.mode = cmPerm;
+	return true;
+}
 
 const char* CEvohomeBase::GetControllerModeName(uint8_t nControllerMode)
 {

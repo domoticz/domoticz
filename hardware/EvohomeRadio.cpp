@@ -145,6 +145,18 @@ bool CEvohomeRadio::StartHardware()
 
 	std::vector<std::vector<std::string> > result;
 	result = m_sql.safe_query("SELECT Name,DeviceID,nValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d)", m_HwdID, (int)pTypeEvohome);
+	if (result.empty())
+	{
+		// The controller as a selector switch: its level is ten times the mode
+		result = m_sql.safe_query("SELECT Name,DeviceID,CAST(sValue AS INTEGER)/10 FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d) AND (SubType==%d)",
+					  m_HwdID, (int)pTypeGeneralSwitch, (int)sSwitchTypeSelector);
+	}
+
+	// What is stored is the mode as Domoticz numbers them, and what is kept here is as the controller does
+	auto StoredMode = [](const std::string &sMode) {
+		const int nMode = atoi(sMode.c_str());
+		return (nMode >= 0 && nMode < 6) ? m_dczToEvoControllerMode[nMode] : static_cast<uint8_t>(0);
+	};
 
 	// A controller ID entered on the hardware settings page always takes precedence, so it can override a stale or
 	// wrongly auto-detected controller DeviceID stored from an earlier run (for example when more than one controller
@@ -154,7 +166,7 @@ bool CEvohomeRadio::StartHardware()
 		SetControllerID(m_UControllerID);
 		Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
 		if (!result.empty())
-			m_nControllerMode = (uint8_t)atoi(result[0][2].c_str());
+			m_nControllerMode = StoredMode(result[0][2]);
 	}
 	else if (!result.empty())
 	{
@@ -169,7 +181,7 @@ bool CEvohomeRadio::StartHardware()
 		}
 		else
 			SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
-		m_nControllerMode = (uint8_t)atoi(sd[2].c_str());
+		m_nControllerMode = StoredMode(sd[2]);
 	}
 	else
 		SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
@@ -219,6 +231,9 @@ bool CEvohomeRadio::WriteToHardware(const char* pdata, const unsigned char lengt
 {
 	if (!pdata)
 		return false;
+	_tEVOHOME1 tmode;
+	if (ControllerModeFromSwitch(pdata, length, GetControllerID(), tmode))
+		return WriteToHardware((const char *)&tmode, sizeof(tmode));
 	switch (static_cast<uint8_t>(pdata[1]))
 	{
 	case pTypeEvohome:
@@ -1264,7 +1279,7 @@ bool CEvohomeRadio::DecodeControllerMode(CEvohomeMsg& msg)//2E04
 	CEvohomeDateTime::DecodeDateTime(tsen, msg.payload, 1);
 	tsen.mode = msg.payload[7];//1 is tmp 0 is perm
 	Debug(DEBUG_HARDWARE, "%s: Setting: (%d=%s) (%d=%s) %s", tag, tsen.status, GetControllerModeName(tsen.status), tsen.mode, tsen.mode ? "Temporary" : "Permanent", CEvohomeDateTime::GetStrDate(tsen).c_str());
-	sDecodeRXMessage(this, (const unsigned char *)&tsen, "Controller Mode", -1, nullptr);
+	SendControllerMode(tsen, "Controller Mode");
 
 	if (SetControllerMode((uint8_t)nControllerMode))//if only the until time changed we should be ok as the unit will broadcast a new controller mode when the current mode ends
 		RequestZoneState();//This can conflict with our startup polling but will still succeed ok
