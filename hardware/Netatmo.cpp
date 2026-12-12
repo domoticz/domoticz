@@ -959,23 +959,7 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		std::map<int, std::string> Schedule_ID = m_ScheduleID_s[Home_id];
 		std::string schedule_id;
 		std::string Schedule_name;
-
-		for (std::map<int, std::string>::const_iterator itt = Schedule_ID.begin(); itt != Schedule_ID.end(); ++itt)
-		{
-			//Debug(DEBUG_HARDWARE, "Data itt %d %s", itt->first, itt->second.c_str());
-			if (itt->first == selectorLevel)
-			{
-				schedule_id = itt->second;
-				Schedule_name = m_Schedule_Names[schedule_id];
-			}
-		}
-		Debug(DEBUG_HARDWARE, "Data itt %d %s", selectorLevel, Schedule_name.c_str());
-		// For activating a NAC-device we must change the schedule.
-		// https://api.netatmo.com/api/switchhomeschedule?home_id=xxxxxxxxxxxx&schedule_id=xxxxxxxxxxxxxxxx
-		std::string home_data = "home_id=" + Home_id + "&schedule_id=" + schedule_Id;
-		Get_Response_API(NETYPE_SWITCHHOMESCHEDULE, sResult, home_data, bRet, root, _data);
-
-		//_data = "{\"home\":{\"id\":\"" + Home_id + "\",\"rooms\":[{\"id\":\"" + module_id + "\",\"cooling_setpoint_mode\":\"" + "home" + "\"}]}}" ;
+		std::string i_name;
 		switch (selectorLevel)
 		{
 			case 0:
@@ -991,13 +975,46 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 				Log(LOG_ERROR, "Netatmo: Invalid Airco Device state!");
 				return false;
 		}
+		for (const auto& [key, value] : m_Schedule_Names)
+		{
+			if (key.find(mode) != std::string::npos)
+			{
+				Debug(DEBUG_HARDWARE, "Data key %s value %s", key.c_str(), value.c_str());
+				schedule_id = value;
+				Schedule_name = m_Schedule_Names[schedule_id];
+			}
+		}
+		if (!m_Schedule_Names["cooling1"].empty())
+		{
+			i_name = "cooling1";
+			schedule_id = m_Schedule_Names[i_name];
+			Schedule_name = m_Schedule_Names[schedule_id];
+		}
+
+		Debug(DEBUG_HARDWARE, "Data schedule %d %s %s %s", selectorLevel, Schedule_name.c_str(), schedule_id.c_str(), i_name.c_str());
+		// For activating a NAC-device we must change the schedule.
+		// https://api.netatmo.com/api/switchhomeschedule?home_id=xxxxxxxxxxxx&schedule_id=xxxxxxxxxxxxxxxx
+		if (!schedule_id.empty())
+		{
+			std::string home_data = "home_id=" + Home_id + "&schedule_id=" + schedule_id;
+			Get_Response_API(NETYPE_SWITCHHOMESCHEDULE, sResult, home_data, bRet, root, _data);
+		}
+		else
+		{
+			Log(LOG_ERROR, "Netatmo: Error setting Schedule !");
+			return false;
+		}
+		//_data = "{\"home\":{\"id\":\"" + Home_id + "\",\"rooms\":[{\"id\":\"" + module_id + "\",\"cooling_setpoint_mode\":\"" + "home" + "\"}]}}" ;
+		
 		Debug(DEBUG_HARDWARE, "Selector Airco mode %08X %s Home %s Type %s macID %s mode %s %d", uid, roomNetatmoID.c_str(), Home_id.c_str(), Type.c_str(), macID.c_str(), mode.c_str(), selectorLevel);
 
 		Json::Value json_data;
 		//json_data {"body":{"home":{"id":
 		json_data["home"]["id"] = Home_id;
+		json_data["home"]["temperature_control_mode"] = mode;
 		json_data["home"]["modules"][0]["id"] = macID;
-		json_data["home"]["modules"][0]["fan_mode"] = mode;
+		json_data["home"]["rooms"][0][setpoint_prefix + "mode"] = mode;
+		//json_data["home"]["modules"][0]["fan_mode"] = mode;
 		//json_data["home"]["modules"][0]["cooling_setpoint_temperature"] = temp;
 		_data = json_data.toStyledString();
 
@@ -1006,7 +1023,7 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		Get_Response_API(NETYPE_SETSTATE, sResult, home_data, bRet, root, _data);
 		if (!bRet)
 		{
-			Log(LOG_ERROR, "Netatmo: Error setting Power Device !");
+			Log(LOG_ERROR, "Netatmo: Error setting Schedule on Device !");
 			return false;
 		}
 		return bRet;
@@ -1325,6 +1342,7 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 			//json_data {"body":{"home":{"id":
 			json_data["home"]["id"] = Home_id;
 			json_data["home"]["modules"][0]["id"] = module_id;
+			json_data["home"]["modules"][0]["fan_mode"] = "manual";
 			json_data["home"]["modules"][0]["bridge"] = Device_bridge;
 
 			switch (newState)
@@ -1713,7 +1731,14 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			//The OTM is a heating (modulating) thermostat and takes a therm_setpoint; NTE/NVE take a cooling_setpoint.
 			//setroomthermpoint is only for ThermRelay devices (NATherm1/NRV), so the OTM must go through setstate here.
 			// NAC is a cooling device, the other are Heating devices.
-			std::string setpoint_prefix = (Type == "OTM") ? "therm_setpoint_" : "cooling_setpoint_";
+			// heating - cooling - auto
+			// This gets updated every NETAMO_POLL_INTERVALL
+			std::string control_mode = m_Module_category[Home_id];
+			std::string setpoint_prefix;
+			if (Type == "NAC")
+				setpoint_prefix = control_mode + "_setpoint_";
+			else
+				setpoint_prefix = (Type == "OTM") ? "therm_setpoint_" : "cooling_setpoint_";
 			Json::Value json_data;
 			//json_data {"body":{"home":{"id":
 			json_data["home"]["id"] = Home_id;
@@ -2323,6 +2348,8 @@ void CNetatmo::GetHomesDataDetails()
 					std::string allSchAction = "00";
 					int index = 0;
 					int away_index = 0;
+					int cooling_index = 0;
+					int auto_index = 0;
 					std::map<int, std::string> Schedule_ID;
 					std::map<int, std::string> Schedule_Names;
 
@@ -2359,6 +2386,7 @@ void CNetatmo::GetHomesDataDetails()
 						std::string schedule_type = schedule["type"].asString();
 						bool schedule_selected = schedule["selected"].asBool();                // true / false
 						index += 10;
+						std::string i_name;
 
 						if (schedule_type == "therm")
 						{
@@ -2368,6 +2396,20 @@ void CNetatmo::GetHomesDataDetails()
 							Schedule_ID[index] = schedule_id;
 							//Debug(DEBUG_HARDWARE, "Schedule Name %s index %d", schedule_name.c_str(), index);
 							away_index = index + 10;
+						}
+						else if (schedule["auto_away_temp"])
+						{
+							i_name = "auto" + std::to_string(auto_index);
+							m_Schedule_Names[i_name] = schedule_id;
+							Debug(DEBUG_HARDWARE, "Schedule auto %s index %d", schedule_id.c_str(), auto_index);
+							auto_index += 1;
+						}
+						else if (schedule["cooling_away_temp"])
+						{
+							i_name = "cooling" + std::to_string(cooling_index);
+							m_Schedule_Names[i_name] = schedule_id;
+							Debug(DEBUG_HARDWARE, "Schedule cooling %s index %d", schedule_id.c_str(), cooling_index);
+							cooling_index += 1;
 						}
 						m_Schedule_Names[schedule_id] = schedule_name;
 
@@ -3253,8 +3295,10 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 				std::string roomName;
 				std::string room_temp;
 				std::string room_setpoint_str;
+				std::string setpoint_mode;
 
 				roomName = roomNetatmoID;
+				float SP_temp = 0;
 				int roomIndex = iDevIndex + 1;
 				iDevIndex ++;
 
@@ -3305,27 +3349,38 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					m_Room_Temp[roomNetatmoID] = room_temp;
 					//Debug(DEBUG_HARDWARE, "room %s %s temp = %s °C - %f ", roomName.c_str(), roomNetatmoID.c_str(), room_temp.c_str(), room_measured);
 				}
+				if (!room["therm_setpoint_temperature"].empty())
+					SP_temp = room["therm_setpoint_temperature"].asFloat();
+				if (!room["cooling_setpoint_temperature"].empty())
+					SP_temp = room["cooling_setpoint_temperature"].asFloat();
+				if (!room["auto_setpoint_temperature"].empty())
+					SP_temp = room["auto_setpoint_temperature"].asFloat();
 				if ((!room["therm_setpoint_temperature"].empty()) || (!room["cooling_setpoint_temperature"].empty()) || (!room["auto_setpoint_temperature"].empty()))
 				{
 					std::string setpoint_Name = roomName + " - Setpoint";
-					float SP_temp = room["therm_setpoint_temperature"].asFloat();
+
 					int sp_temp = static_cast<int>(SP_temp);
 					std::stringstream setpoint_str;
 					setpoint_str << std::fixed << std::setprecision(2) << SP_temp;
 					setpoint_str >> room_setpoint_str;
 					m_Room_setpoint[roomNetatmoID] = room_setpoint_str;
-					//Debug(DEBUG_HARDWARE, "room %s %s temp = %s °C - %f ", roomName.c_str(), roomNetatmoID.c_str(), room_setpoint_str.c_str(), SP_temp);
+					//Debug(DEBUG_HARDWARE, "room setpoint %s %s temp = %s °C - %f ", roomName.c_str(), roomNetatmoID.c_str(), room_setpoint_str.c_str(), SP_temp);
 				}
 				if (!room["therm_setpoint_start_time"].empty())
 				{
 					int setpoint_start_time = room["therm_setpoint_start_time"].asInt();
 				}
+				if (!room["therm_setpoint_mode"].empty())
+					setpoint_mode = room["therm_setpoint_mode"].asString();
+				if (!room["cooling_setpoint_mode"].empty())
+					setpoint_mode = room["cooling_setpoint_mode"].asString();
+				if (!room["auto_setpoint_mode"].empty())
+					setpoint_mode = room["auto_setpoint_mode"].asString();
 				if ((!room["therm_setpoint_mode"].empty()) || (!room["cooling_setpoint_mode"].empty()) || (!room["auto_setpoint_mode"].empty()))
 				{
 					// create / update the switch for setting away mode
 					// Possible; schedule / away / hg
 					// home / manual / away / frostguard mode / off
-					std::string setpoint_mode = room["therm_setpoint_mode"].asString();
 
 					if (setpoint_mode == "away")
 					{
@@ -4414,20 +4469,32 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						}
 
 						//Debug(DEBUG_HARDWARE, "NAC name %s %s %s %s %s", roomName.c_str(), roomNetatmoID.c_str(), home_id.c_str(), module_id.c_str(), control_mode.c_str());
+						int fan_sensor = 0;
 						//Fan is preset with 3 speeds
 						if (control_mode == "heating")
 							Selector = "0";
 						else if (fan_speed == "1")
+						{
+							fan_sensor = 1;
 							Selector = "10";
+						}
 						else if (fan_speed == "2")
+						{
+							fan_sensor = 2;
 							Selector = "20";
+						}
 						else if (fan_speed == "3")
+						{
+							fan_sensor = 3;
 							Selector = "30";
+						}
 						else if (fan_speed == "auto")
 							Selector = "40";
 						else
 							Log(LOG_ERROR, "NetatmoSelector: Error speed not available!");
-						SendSelectorSwitch(crcId, NETATMO_PRESET_UNIT, Selector, acName, Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed|Auto", "", bHideOff, m_Name);   // No RF-level - Battery level visible
+						// only send the status from the FAN
+						SendFanSensor(crcId, batteryLevel, fan_sensor, acName);
+						//SendSelectorSwitch(crcId, NETATMO_PRESET_UNIT, Selector, moduleName + " - Fan", Image, bDropdown, "Off|Low Speed|Medium Speed|High Speed|Auto", "", bHideOff, m_Name);   // No RF-level - Battery level visible
 
 						// NAC-device is Off when Home is in heating schedule
 						if (control_mode == "heating")
@@ -4439,7 +4506,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						else
 							Log(LOG_ERROR, "NetatmoSelector: Error mode not available!");
 						//UpdateValueInt(0, ID.c_str(), 0, pTypeGeneralSwitch, sSwitchTypeSelector, mrf_status, batteryLevel, nValue, sValue.c_str(), acName, bUseOnOffAction, m_Name);
-						SendSelectorSwitch(crcId, 18, mode, moduleName + " - Mode", Image, bDropdown, "Off|cooling|auto", "", bHideOff, m_Name);   // No RF-level - Battery level visible
+						//SendSelectorSwitch(crcId, 18, mode, moduleName + " - Mode", Image, bDropdown, "Off|cooling|auto", "", bHideOff, m_Name);   // No RF-level - Battery level visible
 						m_PowerDeviceID[crcId] = acName;
 						//m_PowerDeviceID[uid] m_LightDeviceID[uid]
 
@@ -4447,6 +4514,9 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						t_R << room_temp;
 						t_R >> Temp;
 						float SP_temp = 0;
+						uint64_t id = crcId | 0x08000000;
+						Debug(DEBUG_HARDWARE, "NAC Values %08X %X %X %X %X", crcId, crcId & 0XFF, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF);
+						auto result = m_sql.safe_query("SELECT ID, nValue, sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%08X') AND (Unit==%d)", m_HwdID, id, Unit);
 						if (!room_setpoint.empty())
 						{
 							try
@@ -4466,13 +4536,43 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 								Log(LOG_ERROR, "NetatmoThermostat: Error setpoint");
 							}
 						}
+						else if (!result.empty())
+						{
+							int uId = std::stoi(result[0][0]);
+							int nValue = std::stoi(result[0][1]);
+							std::string sValue = result[0][2];
+							std::stringstream stream(sValue);
+							std::string part;
+							std::vector<float> values;
+							float Temp     = 0;
+							float Setpoint = 0;
+							float Humidity = 0;
+							float actif    = 0;
+							while (std::getline(stream, part, ';'))
+							{
+								values.push_back(std::stof(part));
+							}
+							if (values.size() == 4)
+							{
+								Temp     = values.at(0);
+								Setpoint = values.at(1);
+								SP_temp  = values.at(1);
+								Humidity = values.at(2);
+								actif    = values.at(3);
+							}
+							else
+							{
+								Log(LOG_ERROR, "Expected 4 NAC values, got %zu: %s", values.size(), sValue.c_str());
+							}
+							Debug(DEBUG_HARDWARE, "NAC Values %f %f %f", Temp, Setpoint, Humidity);
+						}
 						else
-							Log(LOG_ERROR, "NetatmoACcontroller: Error setpoint! - Check Battery/module Connection");
+							Log(LOG_ERROR, "NetatmoACcontroller: Please put your Home in Cooling or Auto mode ");
 						// Airco has Temp and hum in Room Data
-						//Debug(DEBUG_HARDWARE, "NAC uId %08X Temp %f Hum %f Setpoint %f %s %s %s %s", crcId, Temp, room_hum, SP_temp, home_id.c_str(), module_id.c_str(), roomNetatmoID.c_str(), control_mode.c_str());
 
 						const auto roomHumidity = m_Room_Hum.find(roomNetatmoID);
 						{
+							//Debug(DEBUG_HARDWARE, "NAC uId %08X Temp %f Hum %f Setpoint %f %s %s %s %s %s", crcId, Temp, roomHumidity->second, SP_temp, home_id.c_str(), module_id.c_str(), roomNetatmoID.c_str(), control_mode.c_str(), room_setpoint.c_str());
 							if (roomHumidity != m_Room_Hum.end())
 								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, roomHumidity->second, moduleName);
 							else
