@@ -146,6 +146,7 @@ class CNetatmo : public CDomoticzHardwareBase
 	std::map<std::string, std::string> m_Room_mode;
 	std::map<std::string, std::string> m_Room_setpoint;
 	std::map<std::string, std::string> m_Room_Temp;
+	std::map<std::string, float> m_Room_Hum;
 	std::map<std::string, std::string> m_RoomIDs;
 	std::map<std::string, std::string> m_Module_category;
 	std::map<std::string, std::string> m_Device_types;
