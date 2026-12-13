@@ -18,6 +18,7 @@
 #include "../../main/Helper.h"
 #include "../../main/Logger.h"
 #include "../../main/SQLHelper.h"
+#include "../../main/WebAssets.h"
 #include "../../main/json_helper.h"
 #include "../../main/mainworker.h"
 #include "../../tinyxpath/tinyxml.h"
@@ -3570,7 +3571,6 @@ namespace Plugins
 	std::string CPluginNotifier::GetIconFile(const std::string &ExtraData)
 	{
 		std::string szImageFile;
-		std::string szImageFolder = szWWWFolder + "/images/";
 
 		std::string szStatus = "Off";
 		int posStatus = (int)ExtraData.find("|Status=");
@@ -3587,7 +3587,7 @@ namespace Plugins
 		if (posImage >= 0)
 		{
 			posImage += 7;
-			szImageFile = szImageFolder + ExtraData.substr(posImage, ExtraData.find('|', posImage) - posImage) + ".png";
+			szImageFile = ImageFile(ExtraData.substr(posImage, ExtraData.find('|', posImage) - posImage) + ".png");
 			if (file_exist(szImageFile.c_str()))
 			{
 				return szImageFile;
@@ -3603,17 +3603,17 @@ namespace Plugins
 			int iCustom = atoi(szCustom.c_str());
 			if (iCustom)
 			{
-				szImageFile = szImageFolder + GetCustomIcon(szCustom) + "_" + szStatus + ".png";
+				szImageFile = ImageFile(GetCustomIcon(szCustom) + "_" + szStatus + ".png");
 				if (file_exist(szImageFile.c_str()))
 				{
 					return szImageFile;
 				}
-				szImageFile = szImageFolder + GetCustomIcon(szCustom) + "48_" + szStatus + ".png";
+				szImageFile = ImageFile(GetCustomIcon(szCustom) + "48_" + szStatus + ".png");
 				if (file_exist(szImageFile.c_str()))
 				{
 					return szImageFile;
 				}
-				szImageFile = szImageFolder + GetCustomIcon(szCustom) + ".png";
+				szImageFile = ImageFile(GetCustomIcon(szCustom) + ".png");
 				if (file_exist(szImageFile.c_str()))
 				{
 					return szImageFile;
@@ -3693,25 +3693,25 @@ namespace Plugins
 				default:
 					szTypeImage = "logo";
 			}
-			szImageFile = szImageFolder + szTypeImage + "_" + szStatus + ".png";
+			szImageFile = ImageFile(szTypeImage + "_" + szStatus + ".png");
 			if (file_exist(szImageFile.c_str()))
 			{
 				return szImageFile;
 			}
 
-			szImageFile = szImageFolder + szTypeImage + ((szStatus == "Off") ? "-off" : "-on") + ".png";
+			szImageFile = ImageFile(szTypeImage + ((szStatus == "Off") ? "-off" : "-on") + ".png");
 			if (file_exist(szImageFile.c_str()))
 			{
 				return szImageFile;
 			}
 
-			szImageFile = szImageFolder + szTypeImage + ((szStatus == "Off") ? "off" : "on") + ".png";
+			szImageFile = ImageFile(szTypeImage + ((szStatus == "Off") ? "off" : "on") + ".png");
 			if (file_exist(szImageFile.c_str()))
 			{
 				return szImageFile;
 			}
 
-			szImageFile = szImageFolder + szTypeImage + ".png";
+			szImageFile = ImageFile(szTypeImage + ".png");
 			if (file_exist(szImageFile.c_str()))
 			{
 				return szImageFile;
@@ -3719,7 +3719,7 @@ namespace Plugins
 		}
 
 		// Image of last resort is the logo
-		szImageFile = szImageFolder + "logo.png";
+		szImageFile = ImageFile("logo.png");
 		if (!file_exist(szImageFile.c_str()))
 		{
 			m_pPlugin->Log(LOG_ERROR, "Logo image file does not exist: %s", szImageFile.c_str());
