@@ -20,6 +20,7 @@
 #include "Logger.h"
 
 extern std::string szWWWFolder;
+extern std::string szUserDataFolder;
 
 static const size_t WEB_ASSET_MAX_SIZE = 8 * 1024 * 1024;
 
@@ -70,9 +71,53 @@ inline bool WebAssetDirExists(const std::string& szPath)
 	return true;
 }
 
+// Icon libraries and uploaded icons are the user's own, so they are kept below the user
+// data folder and not among the files which Domoticz ships: the web root may be
+// read-only, or replaced on an upgrade. The web server looks in these folders first for
+// /assets/ and /images/ (see CWebServer::StartServer) and then in the web root, so an
+// installation which already has such files in the web root is still served them.
 inline std::string WebAssetFolder()
 {
+	return szUserDataFolder + "assets";
+}
+
+// Where they were kept before. Nothing is written here any more.
+inline std::string LegacyWebAssetFolder()
+{
 	return szWWWFolder + "/assets";
+}
+
+// The folder which has szName: the user data one, unless it is only in the web root
+inline std::string WebAssetFolderOf(const std::string& szName)
+{
+	if (!file_exist((WebAssetFolder() + "/" + szName).c_str()) && file_exist((LegacyWebAssetFolder() + "/" + szName).c_str()))
+		return LegacyWebAssetFolder();
+	return WebAssetFolder();
+}
+
+inline std::string CustomImageFolder()
+{
+	return szUserDataFolder + "customimages";
+}
+
+inline std::string LegacyCustomImageFolder()
+{
+	return szWWWFolder + "/images";
+}
+
+// The three files of a custom icon are written from the database when they are missing
+inline bool CustomImageFileExists(const std::string& szFileName)
+{
+	return file_exist_not_empty((CustomImageFolder() + "/" + szFileName).c_str()) || file_exist_not_empty((LegacyCustomImageFolder() + "/" + szFileName).c_str());
+}
+
+inline void RemoveCustomImageFiles(const std::string& szBase)
+{
+	for (const std::string& szFolder : { CustomImageFolder(), LegacyCustomImageFolder() })
+	{
+		for (const char* szSuffix : { ".png", "48_On.png", "48_Off.png" })
+			std::remove((szFolder + "/" + szBase + szSuffix).c_str());
+	}
 }
 
 inline bool EnsureWebAssetFolder()
@@ -224,6 +269,7 @@ inline void RemoveWebAssetGzip(const std::string& szName)
 {
 	std::error_code ec;
 	std::filesystem::remove(WebAssetGzipPath(szName), ec);
+	std::filesystem::remove(LegacyWebAssetFolder() + "/" + szName + ".gz", ec);
 }
 
 // The web server serves <name>.gz in place of a stylesheet when it exists, and
@@ -232,8 +278,11 @@ inline void RemoveWebAssetGzip(const std::string& szName)
 inline bool WebAssetGzipIsCurrent(const std::string& szName)
 {
 	std::error_code ec;
-	const std::filesystem::path src = WebAssetFolder() + "/" + szName;
-	const std::filesystem::path gz = WebAssetGzipPath(szName);
+	const std::filesystem::path src = WebAssetFolderOf(szName) + "/" + szName;
+	std::filesystem::path gz = WebAssetGzipPath(szName);
+	// One in the web root has its .gz beside it, when that is where it was written
+	if (!std::filesystem::exists(gz, ec) && (src.parent_path() == std::filesystem::path(LegacyWebAssetFolder())))
+		gz = LegacyWebAssetFolder() + "/" + szName + ".gz";
 	if (!std::filesystem::exists(gz, ec))
 		return false;
 	const auto srcTime = std::filesystem::last_write_time(src, ec);
@@ -250,7 +299,11 @@ inline bool WriteWebAssetGzip(const std::string& szName, const char* szLogTag)
 	if (!IsWebAssetStylesheet(szName))
 		return true;
 
-	const std::string szFile = WebAssetFolder() + "/" + szName;
+	// The .gz of a stylesheet which is still in the web root is written to the user
+	// data folder like any other, and the web server serves it from there.
+	if (!EnsureWebAssetFolder())
+		return false;
+	const std::string szFile = WebAssetFolderOf(szName) + "/" + szName;
 	std::ifstream infile(szFile.c_str(), std::ios::in | std::ios::binary);
 	if (!infile.is_open())
 		return false;
@@ -287,11 +340,16 @@ inline bool WriteWebAssetGzip(const std::string& szName, const char* szLogTag)
 	return true;
 }
 
+inline bool WebAssetFileExists(const std::string& szName)
+{
+	return file_exist((WebAssetFolder() + "/" + szName).c_str()) || file_exist((LegacyWebAssetFolder() + "/" + szName).c_str());
+}
+
+// From the web root as well, or the one there would be served in its place
 inline bool RemoveWebAssetFile(const std::string& szName)
 {
 	RemoveWebAssetGzip(szName);
-	const std::string szFile = WebAssetFolder() + "/" + szName;
-	if (!file_exist(szFile.c_str()))
-		return true;
-	return (std::remove(szFile.c_str()) == 0);
+	std::remove((WebAssetFolder() + "/" + szName).c_str());
+	std::remove((LegacyWebAssetFolder() + "/" + szName).c_str());
+	return !WebAssetFileExists(szName);
 }

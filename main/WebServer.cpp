@@ -5,6 +5,7 @@
 #include <json/json.h>
 #include <algorithm>
 #include "WebServer.h"
+#include "WebAssets.h"
 #include "WebAssetFetch.h"
 #include "WebServerHelper.h"
 #include "mainworker.h"
@@ -277,6 +278,10 @@ namespace http
 			// uses "DMZSID" to preserve existing session cookies from before the libwebem extraction
 			m_pWebEm->SetSessionCookieName("DMZSID");
 			m_pWebEm->SetSessionStore(this);
+
+			// What the user uploaded is in the user data folder, and what is not there is in the web root
+			m_pWebEm->AddDocumentOverlay("/images/", CustomImageFolder());
+			m_pWebEm->AddDocumentOverlay("/assets/", WebAssetFolder());
 
 			LoadUsers();
 
@@ -4757,9 +4762,9 @@ namespace http
 					std::string IconFile48Off = cImage.RootFile + "48_Off.png";
 
 					std::map<std::string, std::string> _dbImageFiles;
-					_dbImageFiles["IconSmall"] = szWWWFolder + "/images/" + IconFile16;
-					_dbImageFiles["IconOn"] = szWWWFolder + "/images/" + IconFile48On;
-					_dbImageFiles["IconOff"] = szWWWFolder + "/images/" + IconFile48Off;
+					_dbImageFiles["IconSmall"] = IconFile16;
+					_dbImageFiles["IconOn"] = IconFile48On;
+					_dbImageFiles["IconOff"] = IconFile48Off;
 
 					// Check if files are on disk, else add them
 
@@ -4768,11 +4773,12 @@ namespace http
 					for (const auto& db : _dbImageFiles)
 					{
 						std::string TableField = db.first;
-						std::string IconFile = db.second;
-
-						if (!file_exist_not_empty(IconFile.c_str()))
+						if (!CustomImageFileExists(db.second))
 						{
-							// Does not exists, extract it from the database and add it
+							// Does not exist, in the user data folder or from before in the web root:
+							// extract it from the database to the user data folder
+							mkdir_deep(CustomImageFolder().c_str(), 0755);
+							std::string IconFile = CustomImageFolder() + "/" + db.second;
 							std::vector<std::vector<std::string>> result2;
 							result2 = m_sql.safe_queryBlob("SELECT %s FROM CustomImages WHERE ID=%d", TableField.c_str(), ID);
 							if (!result2.empty())
