@@ -93,6 +93,7 @@ define([
                     innerScope = $scope.$new(false);
                     innerScope.device        = device;
                     innerScope.dashboardType = 0;
+                    innerScope.compact       = !!(ctrl.widgetDef && ctrl.widgetDef.config && ctrl.widgetDef.config.compact);
 
                     var html;
                     if (directiveName === 'dz-scene-widget') {
@@ -101,7 +102,8 @@ define([
                     } else {
                         html = '<' + directiveName +
                                ' device="device"' +
-                               ' dashboard-type="dashboardType">' +
+                               ' dashboard-type="dashboardType"' +
+                               ' compact="compact">' +
                                '</' + directiveName + '>';
                     }
 
@@ -118,6 +120,17 @@ define([
                     },
                     function(val, old) {
                         if (val !== old) { load(); }
+                    }
+                );
+
+                // Re-render the inner widget when Compact is toggled so the value cell
+                // (which differs between compact and full mode) is rebuilt.
+                $scope.$watch(
+                    function() {
+                        return ctrl.widgetDef && ctrl.widgetDef.config && ctrl.widgetDef.config.compact;
+                    },
+                    function(val, old) {
+                        if (val !== old && ctrl.device) { renderDevice(ctrl.device); }
                     }
                 );
 

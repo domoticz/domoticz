@@ -257,6 +257,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
             scope: {
                 device: '<',
                 dashboardType: '<',
+                compact: '<',
                 viewMode: '@',
                 onUpdate: '&'
             },
@@ -288,6 +289,8 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                 ctrl.device = device;
                 ctrl.isMobile = window.myglobals && window.myglobals.ismobile;
                 ctrl.dashboardType = $scope.dashboardType || (window.myglobals && window.myglobals.DashboardType);
+                // Read once: toggling Compact recreates this directive (ddDzDevice re-renders on the change).
+                ctrl.compact = $scope.compact;
 
                 ctrl.barNumVal = undefined;
                 ctrl.barRanges = undefined;
@@ -473,6 +476,13 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                         } else if (typeof device.Gust !== 'undefined') {
                             bigtext += ' / ' + device.Gust + ' ' + windSign;
                         }
+                    } else if ((ctrl.isText() || ctrl.isAlert()) && ctrl.compact) {
+                        // A compact Device tile on the dynamic dashboard hides the status cell,
+                        // where a Text/Alert value normally lives, so show that value here instead.
+                        // Returns a trusted HTML holder, not a string (see updateSearchText). The id
+                        // prefix differs from getStatusText() ('dz-uw-'/'dz-ua-') to avoid a duplicate
+                        // DOM id, while still starting with it so the style.css [id^="dz-uw-"] rules apply.
+                        return scopedDeviceHtml(device.Data, ctrl.isText() ? 'dz-uw-c' : 'dz-ua-c', ctrl.isText());
                     } else if (!ctrl.isText() && !ctrl.isAlert() && typeof device.Data !== 'undefined') {
                         bigtext = device.Data;
                     }
@@ -697,7 +707,10 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                 ctrl.searchText = '';
                 ctrl.updateSearchText = function() {
                     if (!device) return;
-                    ctrl.searchText = GenerateLiveSearchTextL(device, ctrl.getBigText());
+                    // Text/Alert values are HTML (a trusted holder in compact mode), so keep them out of
+                    // the plain-text live search, matching the non-compact path where getBigText() returns ''.
+                    var bigtext = (ctrl.isText() || ctrl.isAlert()) ? '' : ctrl.getBigText();
+                    ctrl.searchText = GenerateLiveSearchTextL(device, bigtext);
                 };
                 ctrl.updateSearchText();
 
