@@ -1231,7 +1231,7 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 		//Debug(DEBUG_HARDWARE, "Type Device bridge = %s", Type_bridge.c_str());
 		std::string Type;             // Only parse devices off current selected Device bridge
 		if (type_module == "NRV")
-			Type = "Nug";
+			Type = "NAPlug";
 		else
 			Type = type_module;
 
@@ -4589,7 +4589,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 							Debug(DEBUG_HARDWARE, "NAC Values %f %f %f", Temp, Setpoint, Humidity);
 						}
 						else
-							Debug(DEBUG_HARDWARE, "NetatmoACcontroller: Please put your Home in Cooling or Auto mode ");
+							Debug(DEBUG_HARDWARE, "NetatmoACcontroller: Please put your Controller in Cooling or Auto mode ");
 						// Airco has Temp and hum in Room Data
 
 						const auto roomHumidity = m_Room_Hum.find(roomNetatmoID);
