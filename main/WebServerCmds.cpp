@@ -5649,12 +5649,7 @@ namespace http
 			{
 				if (icon.idx == idx + 100)
 				{
-					std::string IconFile16 = szWWWFolder + "/images/" + icon.RootFile + ".png";
-					std::string IconFile48On = szWWWFolder + "/images/" + icon.RootFile + "48_On.png";
-					std::string IconFile48Off = szWWWFolder + "/images/" + icon.RootFile + "48_Off.png";
-					std::remove(IconFile16.c_str());
-					std::remove(IconFile48On.c_str());
-					std::remove(IconFile48Off.c_str());
+					RemoveCustomImageFiles(icon.RootFile);
 					break;
 				}
 			}
@@ -5803,9 +5798,19 @@ namespace http
 
 			root["status"] = "OK";
 
-			DIR* lDir = opendir(WebAssetFolder().c_str());
-			if (lDir == nullptr)
-				return; // no assets stored yet — an empty result is not an error
+			// Those in the user data folder, and those still in the web root from before
+			// they were kept there. Neither folder existing is not an error.
+			std::set<std::string> assetFiles;
+			for (const std::string& szFolder : { WebAssetFolder(), LegacyWebAssetFolder() })
+			{
+				DIR* lDir = opendir(szFolder.c_str());
+				if (lDir == nullptr)
+					continue;
+				struct dirent* ent;
+				while ((ent = readdir(lDir)) != nullptr)
+					assetFiles.insert(ent->d_name);
+				closedir(lDir);
+			}
 
 			struct _tAssetMeta
 			{
@@ -5819,10 +5824,8 @@ namespace http
 				metadata[sd[0]] = _tAssetMeta{ sd[1], sd[2], sd[3] };
 
 			int ii = 0;
-			struct dirent* ent;
-			while ((ent = readdir(lDir)) != nullptr)
+			for (const std::string& szFileName : assetFiles)
 			{
-				const std::string szFileName = ent->d_name;
 				if ((szFileName == ".") || (szFileName == ".."))
 					continue;
 				if (!IsAllowedWebAssetType(szFileName))
@@ -5851,7 +5854,6 @@ namespace http
 					root["result"][ii]["SourceURL"] = szSourceURL;
 				ii++;
 			}
-			closedir(lDir);
 		}
 
 		void CWebServer::Cmd_DeleteWebAsset(WebEmSession& /*session*/, const request& req, Json::Value& root)
@@ -5870,18 +5872,16 @@ namespace http
 				return;
 			}
 
-			const std::string szFile = WebAssetFolder() + "/" + szName;
-			if (!file_exist(szFile.c_str()))
+			if (!WebAssetFileExists(szName))
 			{
 				root["error"] = "Asset not found";
 				return;
 			}
-			if (std::remove(szFile.c_str()) != 0)
+			if (!RemoveWebAssetFile(szName))
 			{
 				root["error"] = "Could not remove asset";
 				return;
 			}
-			RemoveWebAssetGzip(szName);
 			WebAssetFetch::Forget(szName);
 			root["status"] = "OK";
 		}

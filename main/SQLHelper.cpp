@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "SQLHelper.h"
+#include "WebAssets.h"
 #include <iostream>	 /* standard I/O functions						 */
 #include <string>
 #include <cstdlib>
@@ -11946,12 +11947,7 @@ uint64_t CSQLHelper::InsertCustomIconFromZipFile(const std::string& szZipFile, s
 							IconName.c_str(), IconDesc.c_str(), RowID);
 
 						//Delete from disk, so it will be updated when we exit this function
-						std::string IconFile16 = szWWWFolder + "/images/" + IconBase + ".png";
-						std::string IconFile48On = szWWWFolder + "/images/" + IconBase + "48_On.png";
-						std::string IconFile48Off = szWWWFolder + "/images/" + IconBase + "48_Off.png";
-						std::remove(IconFile16.c_str());
-						std::remove(IconFile48On.c_str());
-						std::remove(IconFile48Off.c_str());
+						RemoveCustomImageFiles(IconBase);
 					}
 
 					retidx = RowID;
