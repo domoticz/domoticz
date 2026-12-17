@@ -1571,6 +1571,28 @@ void MQTTAutoDiscover::on_auto_discovery_message(const struct mosquitto_message*
 		if (!root["on_command_type"].empty())
 			pSensor->on_command_type = root["on_command_type"].asString();
 
+		// Cover text states reported on state_topic (Home Assistant cover spec)
+		if (!root["state_open"].empty())
+			pSensor->state_open = root["state_open"].asString();
+		else if (!root["stat_open"].empty())
+			pSensor->state_open = root["stat_open"].asString();
+		if (!root["state_closed"].empty())
+			pSensor->state_closed = root["state_closed"].asString();
+		else if (!root["stat_clsd"].empty())
+			pSensor->state_closed = root["stat_clsd"].asString();
+		if (!root["state_opening"].empty())
+			pSensor->state_opening = root["state_opening"].asString();
+		else if (!root["stat_opening"].empty())
+			pSensor->state_opening = root["stat_opening"].asString();
+		if (!root["state_closing"].empty())
+			pSensor->state_closing = root["state_closing"].asString();
+		else if (!root["stat_closing"].empty())
+			pSensor->state_closing = root["stat_closing"].asString();
+		if (!root["state_stopped"].empty())
+			pSensor->state_stopped = root["state_stopped"].asString();
+		else if (!root["stat_stopped"].empty())
+			pSensor->state_stopped = root["stat_stopped"].asString();
+
 		if (!root["payload_available"].empty())
 			pSensor->payload_available = root["payload_available"].asString();
 		else if (!root["pl_avail"].empty())
@@ -3043,6 +3065,18 @@ MQTTAutoDiscover::_tMQTTASensor* MQTTAutoDiscover::get_auto_discovery_sensor_uni
 	return pDeviceSensor;
 }
 
+static bool IsDerivedStandaloneSensor(const std::string& object_id, const std::string& unique_id)
+{
+	// dew_point (degrees, otherwise counted as a second temperature) and vpd / vapour pressure
+	// deficit (kPa, otherwise counted as a barometer) are derived values, not part of the real
+	// temp/hum/baro combination. They must not block the temperature+humidity merge, must not be
+	// picked as the combined device's temperature/pressure source, and should become standalone.
+	auto has = [](const std::string& s) {
+		return (s.find("dew_point") != std::string::npos) || (s.find("dewpoint") != std::string::npos) || (s.find("vpd") != std::string::npos);
+	};
+	return has(object_id) || has(unique_id);
+}
+
 MQTTAutoDiscover::_tMQTTASensor* MQTTAutoDiscover::get_auto_discovery_sensor_unit(const _tMQTTASensor* pSensor, const uint8_t devType, const int subType, const int devUnit)
 {
 	//Retrieved sensor from same device with specified device type/subtype/unit
@@ -3064,6 +3098,7 @@ MQTTAutoDiscover::_tMQTTASensor* MQTTAutoDiscover::get_auto_discovery_sensor_uni
 				|| (pDeviceSensor->object_id.find("max_") == 0)
 				|| (pDeviceSensor->object_id.find("sensitivity") != std::string::npos)
 				|| (pDeviceSensor->object_id.find("alarm") != std::string::npos)
+				|| IsDerivedStandaloneSensor(pDeviceSensor->object_id, pDeviceSensor->unique_id)
 				)
 				continue; //ignore sensor
 
@@ -3313,6 +3348,8 @@ bool MQTTAutoDiscover::HaveSingleTempHumBaro(const std::string& device_identifie
 		_tMQTTASensor* pSensor = &pSensorBase->second;
 		if (pSensor->component_type == "number")
 			continue; //ignore number sensors
+		if (IsDerivedStandaloneSensor(pSensor->object_id, pSensor->unique_id))
+			continue; //dew_point/vpd are derived values, not part of the temp/hum/baro combination
 
 		uint8_t devType, subType;
 		std::string szOptions, sValue;
@@ -3483,7 +3520,7 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor(_tMQTTASensor* pSensor, cons
 		bool bTreatStandAlone = false;
 
 		if (
-			(pSensor->object_id.find("dew_point") != std::string::npos)
+			IsDerivedStandaloneSensor(pSensor->object_id, pSensor->unique_id)
 			|| (pSensor->state_topic.find("Dew_point") != std::string::npos)
 			)
 		{
@@ -6993,41 +7030,87 @@ void MQTTAutoDiscover::UpdateBlindPosition(_tMQTTASensor* pSensor)
 			level = atoi(szSwitchCmd.c_str());
 			szSwitchCmd = "Set Level";
 		}
-		else if (pSensor->last_topic == pSensor->state_topic)
+	}
+
+	// Map Home Assistant cover text states (received on state_topic) to a position or command.
+	// Without this a text state such as "open"/"closed"/"stopped" is dropped or misread.
+	if ((szSwitchCmd != "Set Level") && !is_number(szSwitchCmd))
+	{
+		auto lc = [](std::string s) { stdlower(s); return s; };
+		std::string szState = lc(szSwitchCmd);
+		if (szState == lc(pSensor->state_open))
 		{
-			// Value for state_topic is not a number.
+			level = pSensor->position_open;
+			szSwitchCmd = "Set Level";
+		}
+		else if (szState == lc(pSensor->state_closed))
+		{
+			level = pSensor->position_closed;
+			szSwitchCmd = "Set Level";
+		}
+		else if (szState == lc(pSensor->state_opening))
+		{
+			// Still moving: set the direction, but keep the last known level so that
+			// a later "stopped" does not store a full-open position for a partial move.
+			szSwitchCmd = "Open";
+		}
+		else if (szState == lc(pSensor->state_closing))
+		{
+			szSwitchCmd = "Close";
+		}
+		else if (szState == lc(pSensor->state_stopped))
+		{
+			szSwitchCmd = "Stop";
+		}
+		else
+		{
+			// Unknown text state, nothing we can update
 			return;
 		}
 	}
 
-	if (level == pSensor->position_open)
-	{
-		szSwitchCmd = "Open";
-	}
-	else if (level == pSensor->position_closed)
-	{
-		szSwitchCmd = "Close";
-	}
-
-	// Always recalculate to make level relative to 100
-	level = (int)round((100.0 / (pSensor->position_open - pSensor->position_closed)) * level);
-
-	if (level > 100)
-		level = 100;
-
 	int lastlevel = atoi(sValue.c_str());
-	bool bHaveLevelChange = (lastlevel != level);
-
-	std::string new_sValue = std_format("%d", level);
+	bool bHaveLevelChange = false;
+	std::string new_sValue = sValue;
 	int new_nValue = 0;
 
-	if (szSwitchCmd == "Set Level")
+	if ((szSwitchCmd == "Stop") || (szSwitchCmd == "Open") || (szSwitchCmd == "Close"))
 	{
-		new_nValue = gswitch_sSetLevel;
+		// A text command without a verified position (Stop, or a transient opening/closing):
+		// set the command state but keep the last stored level.
+		if (szSwitchCmd == "Stop")
+			new_nValue = gswitch_sStop;
+		else
+			new_nValue = (szSwitchCmd == "Open") ? gswitch_sOpen : gswitch_sClose;
 	}
 	else
 	{
-		new_nValue = (szSwitchCmd == "Open") ? gswitch_sOpen : gswitch_sClose;
+		if (level == pSensor->position_open)
+		{
+			szSwitchCmd = "Open";
+		}
+		else if (level == pSensor->position_closed)
+		{
+			szSwitchCmd = "Close";
+		}
+
+		// Always recalculate to make level relative to 100
+		level = (int)round((100.0 / (pSensor->position_open - pSensor->position_closed)) * level);
+
+		if (level > 100)
+			level = 100;
+
+		bHaveLevelChange = (lastlevel != level);
+		new_sValue = std_format("%d", level);
+
+		if (szSwitchCmd == "Set Level")
+		{
+			new_nValue = gswitch_sSetLevel;
+		}
+		else
+		{
+			new_nValue = (szSwitchCmd == "Open") ? gswitch_sOpen : gswitch_sClose;
+		}
 	}
 
 	if (

@@ -71,6 +71,13 @@ class MQTTAutoDiscover : public MQTT
 		int position_open = 100;
 		int position_closed = 0;
 
+		// Cover text states on state_topic (Home Assistant cover spec defaults)
+		std::string state_open = "open";
+		std::string state_closed = "closed";
+		std::string state_opening = "opening";
+		std::string state_closing = "closing";
+		std::string state_stopped = "stopped";
+
 		bool bIsOptimistic = false;
 
 		std::string on_command_type;
