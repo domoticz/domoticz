@@ -223,8 +223,11 @@ void DomoticzTCP::Do_Work()
 			mytime(&now);
 			if (now - m_tAuthSent >= 12)
 			{
-				Log(LOG_ERROR, "No data received from %s:%d after 12 seconds. The remote Domoticz may be running an older version that does not support the SIGNv%d protocol. Please update the remote Domoticz instance.",
-					m_szIPAddress.c_str(), m_usIPPort, REMOTE_PROTOCOL_VERSION);
+				// A current server sends nothing after a successful login until a shared device changes,
+				// so silence here is normal on a quiet system and is not evidence of an outdated remote.
+				// Keep this as a debug hint only, to avoid a false "please update the remote" error.
+				Debug(DEBUG_NORM, "No data received from %s:%d within 12 seconds after authentication (normal if no shared device has changed yet).",
+					m_szIPAddress.c_str(), m_usIPPort);
 				m_tAuthSent = 0; // log only once per connection
 			}
 		}
