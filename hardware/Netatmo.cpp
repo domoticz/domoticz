@@ -4378,7 +4378,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string home_id = m_DeviceHomeID[roomNetatmoID];            // Home_ID
 						std::string index_homeid = m_ThermostatName[home_id];
 						std::string home_mode = m_Room_mode[home_id];
-						std::string = control_mode;
+						std::string control_mode = "0";
 
 						bool hasValidSetpoint = false;
 						if (!m_Module_category[home_id].empty())
