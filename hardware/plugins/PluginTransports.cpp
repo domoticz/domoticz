@@ -27,7 +27,16 @@ namespace Plugins {
 				m_Timer = new boost::asio::steady_timer(ios);
 			}
 			m_Timer->expires_after(std::chrono::milliseconds(m_pConnection->Timeout));
-			m_Timer->async_wait([this](const boost::system::error_code &ec) { handleTimeout(ec); });
+			// Guard the timer handler like the posted writes: the transport can be
+			// deleted on the plugin thread before this handler runs on the ASIO thread,
+			// so bail out via the shared state instead of touching a freed transport.
+			auto pState = m_pState;
+			m_Timer->async_wait([this, pState](const boost::system::error_code &ec) {
+				std::lock_guard<std::mutex> lock(pState->mutex);
+				if (!pState->alive)
+					return;
+				handleTimeout(ec);
+			});
 		}
 		else
 		{
@@ -374,9 +383,14 @@ namespace Plugins {
 		// Socket objects are not thread-safe, so all I/O must be serialized
 		// on the thread that runs ios.run() to avoid racing with pending
 		// async_read_some operations.
+		// The transport may be deleted on the plugin thread before this posted
+		// write runs, so take the shared state lock and bail out if the transport
+		// is no longer alive, to avoid writing to a freed socket.
 		auto pData = std::make_shared<std::vector<byte>>(pMessage);
-		boost::asio::post(ios, [this, pData]() {
-			if (!m_Socket)
+		auto pState = m_pState;
+		boost::asio::post(ios, [this, pData, pState]() {
+			std::lock_guard<std::mutex> lock(pState->mutex);
+			if (!pState->alive || !m_Socket)
 				return;
 			try
 			{
@@ -450,8 +464,10 @@ namespace Plugins {
 
 		// Post write to the ASIO service thread (see CPluginTransportTCP::handleWrite)
 		auto pData = std::make_shared<std::vector<byte>>(pMessage);
-		boost::asio::post(ios, [this, pData]() {
-			if (!m_TLSSock || !m_Socket)
+		auto pState = m_pState;
+		boost::asio::post(ios, [this, pData, pState]() {
+			std::lock_guard<std::mutex> lock(pState->mutex);
+			if (!pState->alive || !m_TLSSock || !m_Socket)
 				return;
 			try
 			{
@@ -474,6 +490,11 @@ namespace Plugins {
 
 	CPluginTransportTCP::~CPluginTransportTCP()
 	{
+		// Serialize teardown against a write still queued on the ASIO thread and
+		// mark the transport dead so that write bails out instead of using a freed socket.
+		std::lock_guard<std::mutex> lock(m_pState->mutex);
+		m_pState->alive = false;
+
 		if (m_Acceptor)
 		{
 			delete m_Acceptor;
@@ -612,10 +633,11 @@ namespace Plugins {
 
 	CPluginTransportTCPSecure::~CPluginTransportTCPSecure()
 	{
-		if (m_Timer)
-		{
-			m_Timer->cancel();
-		}
+		// Serialize teardown against a secure write still queued on the ASIO thread.
+		// The base ~CPluginTransportTCP that runs next frees m_Socket under the same lock,
+		// and the base ~CPluginTransport cancels and deletes the timer under it too.
+		std::lock_guard<std::mutex> lock(m_pState->mutex);
+		m_pState->alive = false;
 
 		if (m_TLSSock)
 		{
@@ -1000,7 +1022,16 @@ namespace Plugins {
 			m_Timer = new boost::asio::steady_timer(ios);
 		}
 		m_Timer->expires_after(std::chrono::seconds(5));
-		m_Timer->async_wait([this](auto &&err) { handleTimeout(err); });
+		// Guard the timer handler: the transport can be deleted on the plugin thread
+		// before this handler runs on the ASIO thread, so bail out via the shared state
+		// instead of touching a freed transport.
+		auto pState = m_pState;
+		m_Timer->async_wait([this, pState](auto &&err) {
+			std::lock_guard<std::mutex> lock(pState->mutex);
+			if (!pState->alive)
+				return;
+			handleTimeout(err);
+		});
 
 		// Create an ICMP header for an echo request.
 		icmp_header echo_request;
@@ -1066,11 +1097,17 @@ namespace Plugins {
 
 	CPluginTransportICMP::~CPluginTransportICMP()
 	{
-		if (m_Timer)
+		// Mark the transport dead and tear down the (shadowing) timer under the lock so a
+		// timer handler still queued on the ASIO thread bails out instead of using freed memory.
 		{
-			m_Timer->cancel();
-			delete m_Timer;
-			m_Timer = nullptr;
+			std::lock_guard<std::mutex> lock(m_pState->mutex);
+			m_pState->alive = false;
+			if (m_Timer)
+			{
+				m_Timer->cancel();
+				delete m_Timer;
+				m_Timer = nullptr;
+			}
 		}
 
 		if (m_Socket)
