@@ -32,7 +32,7 @@ static const HTTPClient::CloudHosts s_CloudHosts{ "netatmo.com" };
 // 2	Thermostat Schedule Switch
 // 3	Battery-Level
 // 4	Bridge MAC-adres
-// 5	Kwh sensor
+// 5	Watt sensor
 // 6	Doorsensor Alert
 // 7	Setpoint
 // 8	Temperature Thermostat
@@ -3201,6 +3201,12 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					m_Schedule_Names[roomNetatmoID] = room_ID;
 					Debug(DEBUG_HARDWARE, "room_ID %s %s hum = %s", roomName.c_str(), roomNetatmoID.c_str(), room_ID.c_str());
 				}
+				if (!room["id"].empty())
+				{
+					room_ID = room["id"].asString();
+					m_Schedule_Names[roomNetatmoID] = room_ID;
+					//Debug(DEBUG_HARDWARE, "Room id %s %s hum = %s", roomName.c_str(), roomNetatmoID.c_str(), room_ID.c_str());
+				}
 				if (!room["reachable"].empty())
 				{
 					// True or False       Module disconnected or no battery
@@ -4429,10 +4435,11 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					}
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
 					{
+						SendWattMeter(crcId, 5, batteryLevel, powerflag, moduleName + " - Watt", mrf_status);
 						std::string cName = moduleName + " - Kwh";
 						//calculation mTotal kWh - TODO
 						double mTotal = 0;
-						SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
+						//SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
 					}
 					if (type == "NLF" || type == "NLM" || type == "NLFN" || type == "NLIS" || type == "NLL" || type == "NLFE" || type == "NLD" || type == "Z3L" || type == "BNLD" || type == "BNIL" || type == "BN3L")
 					{
@@ -4494,10 +4501,11 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 
 						SendFanSensor(crcId, batteryLevel, fan_sensor, bName);
 
+						SendWattMeter(crcId, 5, batteryLevel, powerflag, moduleName + " - Watt", mrf_status);
 						std::string cName = moduleName + " - Kwh";
 						// Calculation mTotal kWh - TODO
 						double mTotal = 0;
-						SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
+						//SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
 
 						m_PowerDeviceID[crcId] = bName;
 						auto result = m_sql.safe_query("SELECT ID, nValue, sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%08X') AND (Unit==%d)", m_HwdID, crcId, NETATMO_PRESET_UNIT);
