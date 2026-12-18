@@ -459,7 +459,7 @@ bool CNetatmo::RefreshToken(const bool bForce)
 
 		m_tSetpointUpdateTime = time(nullptr);
 		//StoreRefreshToken(true);
-		Debug(DEBUG_HARDWARE, "Next RefreshToken time Block %s", ctime(& m_nextRefreshTs));
+		//Debug(DEBUG_HARDWARE, "Next RefreshToken time Block %s", ctime(& m_nextRefreshTs));
 		return false;
 	}
 
@@ -992,6 +992,7 @@ bool CNetatmo::WriteToHardware(const char* pdata, const unsigned char /*length*/
 		std::string mode;
 
 		//Selector Switch for Thermostat Mode and Blinds
+		Debug(DEBUG_HARDWARE, "Netatmo Switch SUB_Type = %d", SUB_Type);
 		if ((SUB_Type == 62) || (SUB_Type == 73))
 		{
 			set_level = selectorLevel;
@@ -1244,49 +1245,6 @@ bool CNetatmo::SetProgramState(const int uid, const int newState)
 				break;
 			default:
 				Log(LOG_ERROR, "Netatmo: Invalid NLF Device state!");
-				return false;
-			}
-			//
-			_data = json_data.toStyledString();
-			//_data = "{\"home\":{\"id\":\"" + Home_id + "\",\"modules\":[{\"id\":\"" + module_id + "\",\"brightness\":\"" + _state + "\",\"bridge\":\"" + Device_bridge + "\"}]}}" ;
-		}
-		else if (type_module == "NAC")
-		{
-			// Fan AIRCO
-			bool State;
-			Json::Value json_data;
-			//json_data {"body":{"home":{"id":
-			json_data["home"]["id"] = Home_id;
-			json_data["home"]["modules"][0]["id"] = module_id;
-			json_data["home"]["modules"][0]["fan_setpoint_from"] = "module";
-			json_data["home"]["modules"][0]["bridge"] = Device_bridge;
-
-			switch (newState)
-			{
-			case 0:
-				State = false;
-				json_data["home"]["modules"][0]["fan_mode"] = "off";        //The Fan is off
-				json_data["home"]["modules"][0]["fan_speed"] = 0;
-				json_data["home"]["rooms"][0]["id"] = roomNetatmoID;
-				//json_data["home"]["rooms"][0]["cooling_setpoint_mode"] = "off";
-				break;
-			case 10:
-				State = true;
-				//json_data["home"]["modules"][0]["fan_mode"] = "low";
-				json_data["home"]["modules"][0]["fan_speed"] = 1;
-				break;
-			case 20:
-				State = true;
-				//json_data["home"]["modules"][0]["fan_mode"] = "medium";
-				json_data["home"]["modules"][0]["fan_speed"] = 2;
-				break;
-			case 30:
-				State = true;
-				//json_data["home"]["modules"][0]["fan_mode"] = "high";
-				json_data["home"]["modules"][0]["fan_speed"] = 3;
-				break;
-			default:
-				Log(LOG_ERROR, "Netatmo: Invalid NAC Device state!");
 				return false;
 			}
 			//
