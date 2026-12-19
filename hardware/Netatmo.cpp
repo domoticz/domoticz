@@ -13,7 +13,7 @@
 // Verified when the user has asked for that in the settings
 static const HTTPClient::CloudHosts s_CloudHosts{ "netatmo.com" };
 
-#define NETATMO_API_URI "https://api.netatmo.com/"
+#define NETATMO_API_URI "https://api./"
 #define NETATMO_PRESET_UNIT 10
 #define NETATMO_USER_AGENT_STRING "User-Agent: Domoticz/Version 1.10"
 // 03/03/2022 - PP Changing the Weather polling from 600 to 900s. This has reduce the number of server errors,
@@ -1839,7 +1839,6 @@ bool CNetatmo::SetSchedule(int uId, int selected)
 std::string CNetatmo::MakeRequestURL(const m_eNetatmoType NType, std::string data)
 {
 	std::string URI = m_netatmo_api_uri;
-	std::string URl = "https://app.netatmo.com/";
 
 	switch (NType)
 	{
@@ -1935,8 +1934,6 @@ std::string CNetatmo::MakeRequestURL(const m_eNetatmoType NType, std::string dat
 		//"https://api.netatmo.com/api/getpublicdata?";
 		break;
 	case NETYPE_API_SYNC:
-		URI = URl;
-		URI += "syncapi/v1/setstate?";
 		break;
 	default:
 		return "";
