@@ -179,6 +179,9 @@ void CNetatmo::Init()
 
 	m_ScheduleHomes.clear();
 	m_selected_Schedule.clear();
+	m_selectedScheduleID.clear();
+	m_forecast_calculators.clear();
+
 	m_bPollThermostat = true;
 	m_bFirstTimeWeatherData = true;
 	m_bFirstTimeHomeStatus = true;
@@ -1786,7 +1789,7 @@ bool CNetatmo::SetSchedule(int uId, int selected)
 	}
 	//store the selected schedule in our local data to avoid
 	//changing back the schedule when using away mode
-	//m_selectedScheduleID = selected;
+	m_selectedScheduleID[schedule_Id] = selected;
 	m_selected_Schedule[Home_id] = selected;
 
 	// When a thermostat mode is changed all thermostat/valves in Home are changed by Netatmo
@@ -2300,7 +2303,7 @@ void CNetatmo::GetHomesDataDetails()
 						m_DeviceHomeID[schedule_id] = homeID;
 						if (!schedule["selected"].empty() && schedule["selected"].asBool() && schedule_type == "therm")
 						{
-							//m_selectedScheduleID = index;
+							m_selectedScheduleID[schedule_id] = index;
 							m_selected_Schedule[homeID] = index;
 							if (m_Room_mode[homeID] == "hg")
 								m_selected_Schedule[std::to_string(index_homeid)] = 0;
@@ -4439,7 +4442,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string cName = moduleName + " - Kwh";
 						//calculation mTotal kWh - TODO
 						double mTotal = 0;
-						//SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
+						SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
 					}
 					if (type == "NLF" || type == "NLM" || type == "NLFN" || type == "NLIS" || type == "NLL" || type == "NLFE" || type == "NLD" || type == "Z3L" || type == "BNLD" || type == "BNIL" || type == "BN3L")
 					{
@@ -4505,7 +4508,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						std::string cName = moduleName + " - Kwh";
 						// Calculation mTotal kWh - TODO
 						double mTotal = 0;
-						//SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
+						SendKwhMeter(crcId, 5, batteryLevel, powerflag, mTotal, cName, mrf_status);
 
 						m_PowerDeviceID[crcId] = bName;
 						auto result = m_sql.safe_query("SELECT ID, nValue, sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%08X') AND (Unit==%d)", m_HwdID, crcId, NETATMO_PRESET_UNIT);
