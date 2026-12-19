@@ -1604,20 +1604,37 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			Log(LOG_ERROR, "NetatmoThermostat : No thermostat found in online devices!");
 			return;
 		}
-		if ((Type == "NTE") || (Type == "NVE") || (Type == "OTM") || (Type == "NAC"))
+		if (Type == "NAC")
 		{
-			//Thermolink Thermostat - NTDC
-			//The OTM is a heating (modulating) thermostat and takes a therm_setpoint; NTE/NVE take a cooling_setpoint.
-			//setroomthermpoint is only for ThermRelay devices (NATherm1/NRV), so the OTM must go through setstate here.
-			// NAC is a cooling device, the other are Heating devices.
+			// NAC is a cooling device.
 			// heating - cooling - auto
 			// This gets updated every NETAMO_POLL_INTERVALL
 			std::string control_mode = m_Module_category[Home_id];
 			std::string setpoint_prefix;
-			if (Type == "NAC")
+			if ((control_mode == "auto") || (control_mode == "cooling"))
 				setpoint_prefix = control_mode + "_setpoint_";
 			else
-				setpoint_prefix = (Type == "OTM") ? "therm_setpoint_" : "cooling_setpoint_";
+				return false;
+
+			Json::Value json_data;
+			//json_data {"body":{"home":{"id":
+			json_data["home"]["id"] = Home_id;
+			json_data["home"]["rooms"][0]["id"] = roomNetatmoID;
+			json_data["home"]["rooms"][0][setpoint_prefix + "end_time"] = static_cast<Json::Int64>(end_time);  //Optional
+			json_data["home"]["rooms"][0][setpoint_prefix + "mode"] = Mode;
+			json_data["home"]["rooms"][0][setpoint_prefix + "temperature"] = tempDest;
+			home_data = "&";
+			//
+			_data = json_data.toStyledString();
+			Debug(DEBUG_HARDWARE, "setsetpoint NAC uId %s Home %s Room %s - %s mode %s %s set %s temp %f ", id.c_str(), Home_id.c_str(), roomName.c_str(), roomNetatmoID.c_str(), Mode_room.c_str(), mode.c_str(), Mode.c_str(), tempDest);
+			Get_Response_API(NETYPE_SETSTATE, sResult, home_data, bRet, root, _data);
+		}
+		if ((Type == "NTE") || (Type == "NVE") || (Type == "OTM"))
+		{
+			//Thermolink Thermostat - NTDC
+			//The OTM is a heating (modulating) thermostat and takes a therm_setpoint; NTE/NVE take a cooling_setpoint.
+			//setroomthermpoint is only for ThermRelay devices (NATherm1/NRV), so the OTM must go through setstate here.
+			std::string setpoint_prefix = (Type == "OTM") ? "therm_setpoint_" : "cooling_setpoint_";
 			Json::Value json_data;
 			//json_data {"body":{"home":{"id":
 			json_data["home"]["id"] = Home_id;
