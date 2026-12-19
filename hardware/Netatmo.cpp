@@ -1614,7 +1614,10 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			if ((control_mode == "auto") || (control_mode == "cooling"))
 				setpoint_prefix = control_mode + "_setpoint_";
 			else
-				return false;
+			{
+				Debug(DEBUG_HARDWARE, "Controller not in Auto or Cooling mode")
+				return;
+			}
 
 			Json::Value json_data;
 			//json_data {"body":{"home":{"id":
