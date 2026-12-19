@@ -1615,7 +1615,7 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 				setpoint_prefix = control_mode + "_setpoint_";
 			else
 			{
-				Debug(DEBUG_HARDWARE, "Controller not in Auto or Cooling mode")
+				Debug(DEBUG_HARDWARE, "Controller not in Auto or Cooling mode");
 				return;
 			}
 
