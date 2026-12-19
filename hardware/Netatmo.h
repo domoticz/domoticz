@@ -37,9 +37,14 @@ class CNetatmo : public CDomoticzHardwareBase
                 NETYPE_NEWHOMESCHEDULE,
                 NETYPE_SYNCHOMESCHEDULE,
                 NETYPE_SWITCHHOMESCHEDULE,
-                NETYPE_ADDWEBHOOK,
-                NETYPE_DROPWEBHOOK,
+
+                NETYPE_ADDWEBHOOK,                   //OLD API
+                NETYPE_DROPWEBHOOK,                  //OLD API
+                NETYPE_WEBHOOKV1,
+
                 NETYPE_PUBLICDATA,
+
+                NETYPE_API_SYNC
         };
 
         CNetatmo(int ID, const std::string &username, const std::string &password);
@@ -146,6 +151,7 @@ class CNetatmo : public CDomoticzHardwareBase
 	std::map<std::string, std::string> m_Room_mode;
 	std::map<std::string, std::string> m_Room_setpoint;
 	std::map<std::string, std::string> m_Room_Temp;
+	std::map<std::string, float> m_Room_Hum;
 	std::map<std::string, std::string> m_RoomIDs;
 	std::map<std::string, std::string> m_Module_category;
 	std::map<std::string, std::string> m_Device_types;

@@ -5184,6 +5184,7 @@ define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 				camera_RWA :				'read_camera write_camera access_camera',
 				doorbell_RWA :				'read_doorbell write_doorbell access_doorbell',
 				presence_RWA :				'read_presence write_presence access_presence',
+				cameraextnoc2_RWA :			'read_cameraextnoc2 write_cameraextnoc2 access_cameraextnoc2',
 				carbonmonoxidedetector_RW :	'read_carbonmonoxidedetector write_carbonmonoxidedetector',
 				smokedetector_RW :			'read_smokedetector write_smokedetector',
 				homecoach_RW :				'read_homecoach write_homecoach',
