@@ -1596,16 +1596,8 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 	bool ret = false;
 	bool bRet = false;              //Parsing status
 
-	if (m_energyType != NETYPE_ENERGY)
+	if (Type == "NAC")
 	{
-		// Check if thermostat device is available
-		if (m_DeviceModuleID[uid].empty())
-		{
-			Log(LOG_ERROR, "NetatmoThermostat : No thermostat found in online devices!");
-			return;
-		}
-		if (Type == "NAC")
-		{
 			// NAC is a cooling device.
 			// heating - cooling - auto
 			// This gets updated every NETAMO_POLL_INTERVALL
@@ -1631,6 +1623,14 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			_data = json_data.toStyledString();
 			Debug(DEBUG_HARDWARE, "setsetpoint NAC uId %s Home %s Room %s - %s mode %s %s set %s temp %f ", id.c_str(), Home_id.c_str(), roomName.c_str(), roomNetatmoID.c_str(), Mode_room.c_str(), mode.c_str(), Mode.c_str(), tempDest);
 			Get_Response_API(NETYPE_SETSTATE, sResult, home_data, bRet, root, _data);
+	}
+	else if (m_energyType != NETYPE_ENERGY)
+	{
+		// Check if thermostat device is available
+		if (m_DeviceModuleID[uid].empty())
+		{
+			Log(LOG_ERROR, "NetatmoThermostat : No thermostat found in online devices!");
+			return;
 		}
 		if ((Type == "NTE") || (Type == "NVE") || (Type == "OTM"))
 		{
