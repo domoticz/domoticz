@@ -1559,6 +1559,9 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 	std::string Mode_room = m_Room_mode[roomNetatmoID];
 	std::string roomName = m_RoomNames[roomNetatmoID];
 	std::string Type = m_Device_types[module_id];
+	// heating - cooling - auto
+	// control_mode gets updated every NETAMO_POLL_INTERVALL
+	std::string control_mode = m_Module_category[Home_id];
 	//Debug(DEBUG_HARDWARE, "Netatmo Thermostat MAC; %s in Room ID = %s in Home: %s", module_id.c_str(), roomNetatmoID.c_str(), Home_id.c_str());
 	// mode of Room "manual" / "max" / "home"
 	std::string Mode = "manual";
@@ -1600,8 +1603,7 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 	{
 			// NAC is a cooling device.
 			// heating - cooling - auto
-			// This gets updated every NETAMO_POLL_INTERVALL
-			std::string control_mode = m_Module_category[Home_id];
+			// control_mode gets updated every NETAMO_POLL_INTERVALL
 			std::string setpoint_prefix;
 			if ((control_mode == "auto") || (control_mode == "cooling"))
 				setpoint_prefix = control_mode + "_setpoint_";
@@ -1624,7 +1626,7 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			Debug(DEBUG_HARDWARE, "setsetpoint NAC uId %s Home %s Room %s - %s mode %s %s set %s temp %f ", id.c_str(), Home_id.c_str(), roomName.c_str(), roomNetatmoID.c_str(), Mode_room.c_str(), mode.c_str(), Mode.c_str(), tempDest);
 			Get_Response_API(NETYPE_SETSTATE, sResult, home_data, bRet, root, _data);
 	}
-	else if (m_energyType != NETYPE_ENERGY)
+	else
 	{
 		// Check if thermostat device is available
 		if (m_DeviceModuleID[uid].empty())
@@ -1705,13 +1707,6 @@ void CNetatmo::SetSetpoint(unsigned long ID, const float temp)
 			// Set the selectorswitch to "manual"
 			SendSelectorSwitch(Room_int, 16, "20", lName, 15, true, LevelNames, LevelActions, true, m_Name);   // No RF-level - Battery level visible
 		}
-	}
-	else
-	{
-		Log(LOG_STATUS, "Netatmo Room SetSetpoint ?");
-		home_data = "home_id=" + Home_id + "&room_id=" + roomNetatmoID.c_str() + "&mode=" + mode + "&endtime=" + std::to_string(end_time) + "&get_favorites=true&";
-		// https://api.netatmo.com/api/setroomthermpoint?home_id=xxxxxx&room_id=xxxxxxx&mode=manual&temp=22&endtime=xxxxxxxxx
-		Get_Response_API(NETYPE_SETROOMTHERMPOINT, sResult, home_data, bRet, root, "");
 	}
 
 	if (!bRet)
