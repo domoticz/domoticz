@@ -13,7 +13,7 @@
 // Verified when the user has asked for that in the settings
 static const HTTPClient::CloudHosts s_CloudHosts{ "netatmo.com" };
 
-#define NETATMO_API_URI "https://api./"
+#define NETATMO_API_URI "https://api.netatmo.com/"
 #define NETATMO_PRESET_UNIT 10
 #define NETATMO_USER_AGENT_STRING "User-Agent: Domoticz/Version 1.10"
 // 03/03/2022 - PP Changing the Weather polling from 600 to 900s. This has reduce the number of server errors,
