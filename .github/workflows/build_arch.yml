@@ -38,7 +38,7 @@ jobs:
     steps:
     - name : Checkout
       if: ${{ github.event_name != 'workflow_dispatch' }}
-      uses: actions/checkout@v7
+      uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
         fetch-depth: 0
@@ -177,7 +177,7 @@ jobs:
       # Artifact upload
     - name: Upload asset
       if: ${{ github.event_name != 'workflow_dispatch' }}
-      uses: softprops/action-gh-release@v3
+      uses: softprops/action-gh-release@v3.0.6
       with:
         files: |
           src/package/domoticz_linux_${{ matrix.appimage_arch }}.tgz
