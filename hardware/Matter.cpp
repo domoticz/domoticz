@@ -2458,6 +2458,31 @@ bool CMatter::WriteToHardware(const char* pdata, unsigned char length)
 		return true;
 	}
 
+	if (pSwitch->unitcode == CHILD_LOCK)
+	{
+		// Matter Door Lock commands. On locks the door, Off unlocks it.
+		// LockDoor/UnlockDoor are timed-invoke commands, so matter.js requires a
+		// timed request timeout (the PINCode payload field is optional and only
+		// needed when the lock has RequirePINforRemoteOperation set).
+		std::string lockCmd;
+		if (cmnd == gswitch_sOn)
+			lockCmd = "LockDoor";
+		else if (cmnd == gswitch_sOff)
+			lockCmd = "UnlockDoor";
+		else
+			return false;
+
+		Json::Value args;
+		args["node_id"]                  = nodeId;
+		args["endpoint_id"]              = endpointId;
+		args["cluster_id"]               = CLUSTER_DOOR_LOCK;
+		args["command_name"]             = lockCmd;
+		args["payload"]                  = Json::Value(Json::objectValue);
+		args["timed_request_timeout_ms"] = 10000;
+		SendCommand("device_command", args);
+		return true;
+	}
+
 	if (cmnd == gswitch_sSetLevel)
 	{
 		int range        = std::max(1, levelMax - levelMin);
