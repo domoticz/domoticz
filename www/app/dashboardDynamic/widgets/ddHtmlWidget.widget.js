@@ -38,6 +38,12 @@ define([
                 label:   'Allow backend API access (\u26a0 trusted content only)',
                 help:    'Grants scripts access to the Domoticz API (json.htm). Only enable for HTML you wrote yourself.',
                 default: false
+            },
+            {
+                key:     'showBackground',
+                type:    'boolean',
+                label:   'Show panel background',
+                default: true
             }
         ]
     });
