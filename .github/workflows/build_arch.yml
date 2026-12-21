@@ -17,9 +17,15 @@ env:
   Vboost: 1.83.0
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # softprops/action-gh-release uploads the packages to the release
+      packages: write  # run-on-arch-action caches its build image in the package registry (githubToken)
 
     strategy:
       fail-fast: false
@@ -34,6 +40,7 @@ jobs:
       if: ${{ github.event_name != 'workflow_dispatch' }}
       uses: actions/checkout@v7
       with:
+        persist-credentials: false
         fetch-depth: 0
         submodules: false
         path: 'src'

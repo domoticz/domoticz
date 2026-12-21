@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           # Full history is needed so the version (commit count + 2107) is correct.
           fetch-depth: 0
           # The packaging script initialises the pinned submodules itself.

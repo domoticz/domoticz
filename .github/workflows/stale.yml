@@ -11,9 +11,16 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+permissions:
+  contents: read
+
 jobs:
   stale:
     runs-on: ubuntu-latest
+    permissions:
+      actions: write  # saves the processing state in the Actions cache
+      issues: write
+      pull-requests: write
     steps:
       - uses: actions/stale@v11
         with:

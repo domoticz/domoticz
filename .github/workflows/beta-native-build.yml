@@ -39,6 +39,9 @@ concurrency:
 env:
   CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || (github.event.workflow_run.head_branch == 'master' && 'release' || 'beta') }}
 
+permissions:
+  contents: read
+
 jobs:
   build-arm:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
