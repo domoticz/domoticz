@@ -13,7 +13,7 @@ define([
         category:    'Custom Content',
         defaultW:    4,
         defaultH:    3,
-        minW:        2,
+        minW:        1,
         minH:        2,
         maxW:        12,
         maxH:        12,
