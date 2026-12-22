@@ -4436,7 +4436,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 						{
 							//Debug(DEBUG_HARDWARE, "NAC uId %08X Temp %f Hum %f Setpoint %f %s %s %s %s %s", crcId, Temp, roomHumidity->second, SP_temp, home_id.c_str(), module_id.c_str(), roomNetatmoID.c_str(), control_mode.c_str(), room_setpoint.c_str());
 							if (roomHumidity != m_Room_Hum.end())
-								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, roomHumidity->second, moduleName);
+								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, (int)roomHumidity->second, moduleName);
 							else
 								SendThermostatSensor(crcId, (uint8_t)((crcId & 0x00FF0000) >> 16), (crcId & 0XFF00) >> 8, crcId & 0XFF, Unit, batteryLevel, SP_temp, Temp, moduleName);
 						}
@@ -4450,7 +4450,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 					}
 					if (type == "NLP" || type == "NLC" || type == "NLPD" || type == "NLPO" || type == "NLPM" || type == "NLPC" || type == "NLPT" || type == "NLPS" || type == "BNCS" || type == "BNXM")
 					{
-						SendWattMeter(crcId, 5, batteryLevel, powerflag, moduleName + " - Watt", mrf_status);
+						SendWattMeter(crcId, 5, batteryLevel, (float)powerflag, moduleName + " - Watt", mrf_status);
 						std::string cName = moduleName + " - Kwh";
 						//calculation mTotal kWh - TODO
 						double mTotal = 0;
@@ -4516,7 +4516,7 @@ bool CNetatmo::ParseHomeStatus(const std::string& sResult, Json::Value& root, st
 
 						SendFanSensor(crcId, batteryLevel, fan_sensor, bName);
 
-						SendWattMeter(crcId, 5, batteryLevel, powerflag, moduleName + " - Watt", mrf_status);
+						SendWattMeter(crcId, 5, batteryLevel, (float)powerflag, moduleName + " - Watt", mrf_status);
 						std::string cName = moduleName + " - Kwh";
 						// Calculation mTotal kWh - TODO
 						double mTotal = 0;
