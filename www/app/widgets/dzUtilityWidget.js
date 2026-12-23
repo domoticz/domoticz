@@ -1,6 +1,6 @@
-define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], function (app) {
+define(['app', 'widgets/dzBar', 'widgets/dzRoomPlanEditor', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], function (app) {
 
-    app.factory('utilityEditService', ['dzBarService', 'dzIconPickerService', function (dzBarService, dzIconPickerService) {
+    app.factory('utilityEditService', ['dzBarService', 'dzIconPickerService', 'dzRoomPlanEditor', function (dzBarService, dzIconPickerService, dzRoomPlanEditor) {
 
         function mountIconPicker(dialogId, device) {
             var $select = $(dialogId + ' #combosensoricon').first();
@@ -65,6 +65,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                     dzBarService.setColorJson('');
                 }
             }
+            dzRoomPlanEditor.attach($(dialogId + ' form'), device.idx);
             $(dialogId).i18n().dialog('open');
         }
 
@@ -90,6 +91,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
             $form.find('.dz-bar-btn').remove();
             dzBarService.setColorJson(device.Color || '');
             dzBarService.attachBarButton($form, device.idx, device.Name);
+            dzRoomPlanEditor.attach($(dialogId + ' form'), device.idx);
             $(dialogId).i18n().dialog('open');
         }
 
@@ -135,6 +137,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
             $form.find('.dz-bar-btn').remove();
             dzBarService.setColorJson(device.Color || '');
             dzBarService.attachBarButton($form, device.idx, device.Name);
+            dzRoomPlanEditor.attach($(dialogId + ' form'), device.idx);
             $(dialogId).i18n().dialog('open');
         }
 
@@ -156,6 +159,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                 $setpointForm.find('.dz-bar-btn').remove();
                 dzBarService.setColorJson(device.Color || '');
                 dzBarService.attachBarButton($setpointForm, device.idx, device.Name);
+                dzRoomPlanEditor.attach($setpointForm, device.idx);
                 $("#dialog-editsetpointdevice").i18n().dialog("open");
             });
         }
@@ -175,6 +179,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                     $("#dialog-editthermostatclockdevice #clockhour").val(sarray[1]);
                     $("#dialog-editthermostatclockdevice #clockminute").val(sarray[2]);
                     mountIconPicker('#dialog-editthermostatclockdevice', device);
+                    dzRoomPlanEditor.attach($("#dialog-editthermostatclockdevice form"), device.idx);
                     $("#dialog-editthermostatclockdevice").i18n().dialog("open");
                 } else {
                     // Thermostat Mode or Thermostat Fan Mode — both use the same dialog
@@ -209,6 +214,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                         }
                     });
                     $("#dialog-editthermostatmode #combomode").val(parseInt(device.Mode));
+                    dzRoomPlanEditor.attach($("#dialog-editthermostatmode form"), device.idx);
                     $("#dialog-editthermostatmode").i18n().dialog("open");
                 }
             });
