@@ -53,6 +53,9 @@ define(['app'], function (app) {
             });
         }
 
+        // Reloads the rows of the dialog that was opened last
+        var reload;
+
         // Adds the room plan rows for a device below the description in the form of an edit dialog
         function attach($form, deviceIdx) {
             // Dialogs of an earlier visit to the page stay in the document, the first one is opened
@@ -66,10 +69,18 @@ define(['app'], function (app) {
 
             $form.find('#devicedescription').closest('tr').after($rows);
 
+            // Some dialogs press Update on Enter, here it has to press the focused button
+            $rows.on('keydown', function (event) {
+                if (event.keyCode === 13) {
+                    event.stopPropagation();
+                }
+            });
             $addRow.find('button').on('click', function () {
                 apply(addDeviceToPlan, $select.val());
             });
 
+            var lastRequest = 0;
+            reload = load;
             load().then(function () {
                 // The dialog is already open, keep it centered now that it is higher
                 var $dialog = $form.closest('.ui-dialog-content');
@@ -81,18 +92,25 @@ define(['app'], function (app) {
             function apply(change, planIdx) {
                 // Shows its own message when the user has no admin rights
                 dzApiHelper.checkAdminPermissions().then(function () {
-                    return change(deviceIdx, planIdx).then(function () {
-                        // With a room selected, the device can have to leave the page behind the dialog
-                        $rootScope.$broadcast('device_plans_changed');
-                    }, function () {
+                    return change(deviceIdx, planIdx).catch(function () {
                         showError('Problem updating Device!');
-                    }).then(load);
+                    }).then(function () {
+                        // With a room selected, the device can have to leave the page behind the dialog.
+                        // Also after an error, the server can have saved the change before it.
+                        $rootScope.$broadcast('device_plans_changed');
+                        // The dialog can have been opened again in the meantime
+                        return reload();
+                    });
                 }, angular.noop);
             }
 
             function load() {
+                var request = ++lastRequest;
                 return $q.all([getPlans(), getDevicePlanIds(deviceIdx)]).then(function (data) {
-                    render(data[0], data[1]);
+                    // A slow answer must not replace a newer one
+                    if (request === lastRequest) {
+                        render(data[0], data[1]);
+                    }
                 }, function () {
                     showError('Failed to load data');
                 });
@@ -112,7 +130,7 @@ define(['app'], function (app) {
                 assigned.forEach(function (plan) {
                     $('<div></div>')
                         .append($('<span></span>').text(plan.Name + ' '))
-                        .append($('<i class="fa-solid fa-trash-can dz-chrome-icon dz-act-danger lcursor js-delete"></i>')
+                        .append($('<button type="button" class="btn btn-icon" style="text-shadow: none"><i class="fa-solid fa-trash-can dz-chrome-icon dz-act-danger"></i></button>')
                             .attr('title', $.t('Delete'))
                             .on('click', function () {
                                 apply(removeDeviceFromPlan, plan.idx);
