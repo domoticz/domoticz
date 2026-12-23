@@ -16,7 +16,8 @@ struct _tEnergyBalanceInterval
 // Today's energy flows of the devices selected in the Energy Dashboard settings, in kWh
 struct _tEnergyBalance
 {
-	std::string Method;		// "5min" (short log intervals), "daily" (today's counters) or "none" (no grid meter selected)
+	std::string Method;		// "5min" (short log intervals), "5min+daily" (a past day reconciled with the daily counters
+					// because the short log no longer covers it), "daily" (today's counters) or "none" (no grid meter selected)
 	int Intervals = 0;
 	std::string Day;		// "YYYY-MM-DD" the flows belong to
 	std::string OldestDay;		// first day with short log data of the grid meter

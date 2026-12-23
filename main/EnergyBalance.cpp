@@ -120,6 +120,33 @@ namespace
 		return std::max(0.0, atof(dev[szField].asString().c_str()));
 	}
 
+	// The day total (delta) of a counter from the *_Calendar tables, in kWh, for a past day ("YYYY-MM-DD").
+	// Mirrors ReadCounterRows: a P1 meter has separate usage/delivery columns, any other meter a single Value.
+	double GetDailyCounter(const int idx, const bool bDelivery, const std::string &szDay)
+	{
+		unsigned char dType, dSubType;
+		_eMeterType metertype;
+		float divider;
+		if (!GetDeviceType(idx, dType, dSubType, metertype, divider))
+			return 0;
+
+		std::vector<std::vector<std::string>> result;
+		if (dType == pTypeP1Power)
+		{
+			if (bDelivery)
+				result = m_sql.safe_query("SELECT Value2 + Value6 FROM MultiMeter_Calendar WHERE (DeviceRowID == %d) AND (Date == '%q')", idx, szDay.c_str());
+			else
+				result = m_sql.safe_query("SELECT Value1 + Value5 FROM MultiMeter_Calendar WHERE (DeviceRowID == %d) AND (Date == '%q')", idx, szDay.c_str());
+			divider = 1000.0F;
+		}
+		else
+			result = m_sql.safe_query("SELECT Value FROM Meter_Calendar WHERE (DeviceRowID == %d) AND (Date == '%q')", idx, szDay.c_str());
+
+		if (result.empty() || result[0][0].empty())
+			return 0;
+		return std::max(0.0, atof(result[0][0].c_str()) / divider);
+	}
+
 	void CalculateDaily(_tEnergyBalance &eb, const int idP1, const int idSolar, const int idBatIn, const int idBatOut)
 	{
 		eb.Method = "daily";
@@ -392,6 +419,66 @@ namespace
 		}
 
 		eb.Method = "5min";
+
+		// For a past day the short log may be pruned (retention removes the oldest rows first, so the early hours
+		// of the day go missing): the energy before the first surviving row is then lost from the integration
+		// above and the headline totals read too low (a grid import of a few hundred Wh where the device day log
+		// shows tens of kWh). The grid meter is sampled every interval, so a covered day starts at midnight; a
+		// first interval well after midnight means the start of the day was pruned. When that happens and the
+		// integrated import indeed falls short of the authoritative daily counter in MultiMeter_Calendar /
+		// Meter_Calendar, we take the day totals from there and split the house consumption from them as a single
+		// bucket (the best that can be done without the missing intervals). The chart keeps the intervals that do
+		// exist. The two conditions together leave a fully covered day alone even when its calendar total differs
+		// a little from the integration (a spike or dead-counter correction), and leave alone a meter that was
+		// added part way through the day (its calendar total is partial too, so the import does not fall short).
+		// Only the grid import drives the check: the short log retention is global, so if the grid meter reaches
+		// back to midnight the other meters do too. Today is never reconciled: it already uses the daily counters
+		// when the short log lags, and its *_Calendar row is not written yet.
+		if (!bToday && !eb.Series.empty())
+		{
+			const std::string &firstKey = eb.Series.front().Date;	// earliest covered interval of the day, "YYYY-MM-DD HH:MM"
+			const int firstMinute = (firstKey.size() >= 16) ? (atoi(firstKey.substr(11, 2).c_str()) * 60 + atoi(firstKey.substr(14, 2).c_str())) : 0;
+			const double dImport = GetDailyCounter(idP1, false, eb.Day);
+			if ((firstMinute > 30) && (dImport > 0.0) && (eb.Import < dImport - std::max(0.05, dImport * 0.01)))
+			{
+				const double I = dImport;
+				const double E = bGridIsP1 ? GetDailyCounter(idP1, true, eb.Day) : 0.0;
+				const double S = (idSolar != -1) ? GetDailyCounter(idSolar, true, eb.Day) : 0.0;
+				const double C = (idBatIn != -1) ? GetDailyCounter(idBatIn, false, eb.Day) : 0.0;
+				const double D = (idBatOut != -1) ? GetDailyCounter(idBatOut, false, eb.Day) : 0.0;
+
+				const double used = std::max(0.0, I + S + D - E - C);
+				const double s2h = std::min(S, used);
+				const double b2h = std::min(D, used - s2h);
+				const double g2h = used - s2h - b2h;
+				const double sRest = S - s2h;
+				const double s2b = std::min(sRest, C);
+				const double g2b = std::min(C - s2b, std::max(0.0, I - g2h));
+				const double own2b = C - s2b - g2b;
+				const double s2g = sRest - s2b;
+				const double b2g = D - b2h;
+				// Grid share of the battery energy the house used (a single-bucket estimate for the whole day;
+				// s2b + g2b + own2b always equals the battery charge C)
+				const double b2hGrid = (C > 0) ? b2h * (g2b / C) : 0.0;
+
+				eb.Import = I;
+				eb.Export = E;
+				eb.Solar = S;
+				eb.BatteryIn = C;
+				eb.BatteryOut = D;
+				eb.House = used;
+				eb.SolarToHouse = s2h;
+				eb.BatteryToHouse = b2h;
+				eb.GridToHouse = g2h;
+				eb.SolarToBattery = s2b + own2b;
+				eb.GridToBattery = g2b;
+				eb.SolarToGrid = s2g;
+				eb.BatteryToGrid = b2g;
+				gridToHouseTotal = g2h + b2hGrid;
+				eb.Method = "5min+daily";
+			}
+		}
+
 		if (eb.House > 0)
 			eb.SelfSufficiency = std::min(100.0, std::max(0.0, (1.0 - gridToHouseTotal / eb.House) * 100.0));
 	}
