@@ -267,6 +267,10 @@ define(['app', 'livesocket', 'widgets/dzBar', 'widgets/dzRoomPlanEditor'], funct
 				RefreshItem(deviceData);
 			});
 
+			$scope.$on('device_plans_changed', function () {
+				ShowTemps();
+			});
+
 			var dialog_edittempdevice_buttons = {};
 			dialog_edittempdevice_buttons[$.t("Update")] = function () {
 				var bValid = true;

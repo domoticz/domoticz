@@ -3,7 +3,7 @@ define(['app'], function (app) {
 
     // Room plan rows for the device edit dialogs, the counterpart of the "Roomplan" section
     // on the edit page of a switch. Changes are applied immediately, not when the dialog is saved.
-    app.factory('dzRoomPlanEditor', ['$q', 'domoticzApi', 'dzApiHelper', 'deviceApi', function ($q, domoticzApi, dzApiHelper, deviceApi) {
+    app.factory('dzRoomPlanEditor', ['$q', '$rootScope', 'domoticzApi', 'dzApiHelper', 'deviceApi', function ($q, $rootScope, domoticzApi, dzApiHelper, deviceApi) {
 
         var DEVICE_TYPE = 0; // DevSceneType of a device, a scene/group is 1
 
@@ -34,19 +34,15 @@ define(['app'], function (app) {
         }
 
         function addDeviceToPlan(deviceIdx, planIdx) {
-            return dzApiHelper.checkAdminPermissions().then(function () {
-                return domoticzApi.sendCommand('addplanactivedevice', {
-                    idx: planIdx,
-                    activeidx: deviceIdx,
-                    activetype: DEVICE_TYPE
-                });
+            return domoticzApi.sendCommand('addplanactivedevice', {
+                idx: planIdx,
+                activeidx: deviceIdx,
+                activetype: DEVICE_TYPE
             });
         }
 
         function removeDeviceFromPlan(deviceIdx, planIdx) {
-            return dzApiHelper.checkAdminPermissions().then(function () {
-                return domoticzApi.sendCommand('getplandevices', { idx: planIdx });
-            }).then(function (response) {
+            return domoticzApi.sendCommand('getplandevices', { idx: planIdx }).then(function (response) {
                 // A scene can have the same idx as the device
                 var entries = (response.result || []).filter(function (entry) {
                     return Number(entry.type) === DEVICE_TYPE && Number(entry.devidx) === Number(deviceIdx);
@@ -71,7 +67,7 @@ define(['app'], function (app) {
             $form.find('#devicedescription').closest('tr').after($rows);
 
             $addRow.find('button').on('click', function () {
-                apply(addDeviceToPlan(deviceIdx, $select.val()));
+                apply(addDeviceToPlan, $select.val());
             });
 
             load().then(function () {
@@ -80,16 +76,31 @@ define(['app'], function (app) {
                 if ($dialog.length) {
                     $dialog.dialog('option', 'position', $dialog.dialog('option', 'position'));
                 }
-            }, angular.noop);
+            });
 
-            function apply(change) {
-                change.catch(angular.noop).then(load).catch(angular.noop);
+            function apply(change, planIdx) {
+                // Shows its own message when the user has no admin rights
+                dzApiHelper.checkAdminPermissions().then(function () {
+                    return change(deviceIdx, planIdx).then(function () {
+                        // With a room selected, the device can have to leave the page behind the dialog
+                        $rootScope.$broadcast('device_plans_changed');
+                    }, function () {
+                        showError('Problem updating Device!');
+                    }).then(load);
+                }, angular.noop);
             }
 
             function load() {
                 return $q.all([getPlans(), getDevicePlanIds(deviceIdx)]).then(function (data) {
                     render(data[0], data[1]);
+                }, function () {
+                    showError('Failed to load data');
                 });
+            }
+
+            function showError(message) {
+                HideNotify();
+                ShowNotify($.t(message), 2500, true);
             }
 
             function render(plans, devicePlanIds) {
@@ -104,7 +115,7 @@ define(['app'], function (app) {
                         .append($('<i class="fa-solid fa-trash-can dz-chrome-icon dz-act-danger lcursor js-delete"></i>')
                             .attr('title', $.t('Delete'))
                             .on('click', function () {
-                                apply(removeDeviceFromPlan(deviceIdx, plan.idx));
+                                apply(removeDeviceFromPlan, plan.idx);
                             }))
                         .appendTo($list);
                 });

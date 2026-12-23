@@ -198,6 +198,10 @@ define(['app', 'livesocket', 'widgets/dzBar', 'widgets/dzRoomPlanEditor'], funct
 				RefreshItem(deviceData);
 			});
 
+			$scope.$on('device_plans_changed', function () {
+				ShowWeathers();
+			});
+
 
 			//Default weather
 			var dialog_editweatherdevice_buttons = {};

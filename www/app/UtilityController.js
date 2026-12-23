@@ -244,6 +244,10 @@
 				RefreshItem(deviceData);
 			});
 
+			$scope.$on('device_plans_changed', function () {
+				ShowUtilities();
+			});
+
 			var dialog_editutilitydevice_buttons = {};
 
 			dialog_editutilitydevice_buttons[$.t("Update")] = function () {
