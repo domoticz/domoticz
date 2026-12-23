@@ -43,10 +43,13 @@ define(['app', 'notifications/constants', 'notifications/factories'], function (
                     return;
                 }
 
-                if (changes.notifications) {
+                // Redraw on a device change too: the device loads from a separate request, and the "when"
+                // column needs it (a Switch On row, and the level of a selector). Without this the table keeps
+                // whatever it drew before the device arrived.
+                if (changes.notifications || changes.device) {
                     table.clear();
                     table.rows
-                        .add($ctrl.notifications)
+                        .add($ctrl.notifications || [])
                         .draw();
                 }
             };
@@ -68,7 +71,7 @@ define(['app', 'notifications/constants', 'notifications/factories'], function (
                 var condition = parts[1] || '';
                 var nvalue = parts[2];
 
-                if (type === 'S' && $ctrl.device.isSelector()) {
+                if (type === 'S' && $ctrl.device && $ctrl.device.isSelector()) {
                     var levels = $ctrl.device.getLevels();
                     return $.t('On') + ' (' + levels[nvalue / 10] + ')';
                 } else if (deviceNotificationsConstants.whenByTypeMap[type]) {
