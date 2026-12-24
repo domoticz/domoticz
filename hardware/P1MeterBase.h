@@ -92,6 +92,7 @@ public:
 private:
 	void Init();
 	bool MatchLine();
+	void ResetTelegramCounters();
 	void UpdateEnergyCounter(uint32_t& counter, unsigned long value);
 	void ParseP1Data(const uint8_t *pDataIn, int LenIn, bool disable_crc, int ratelimit);
 
@@ -114,8 +115,11 @@ private:
 	int l_bufferpos;
 	unsigned char l_exclmarkfound;
 
+	// energy lines of the current telegram, zero when the telegram does not have the line
 	unsigned long m_total_usage;
 	unsigned long m_total_deliv;
+	unsigned long m_tariff1_usage;
+	unsigned long m_tariff1_deliv;
 
 	unsigned long m_lastgasusage;
 	time_t m_lastSharedSendGas;

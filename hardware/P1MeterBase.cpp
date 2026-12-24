@@ -310,8 +310,7 @@ void P1MeterBase::Init()
 
 	memset(&m_power, 0, sizeof(m_power));
 	memset(&m_gas, 0, sizeof(m_gas));
-	m_total_usage = 0;
-	m_total_deliv = 0;
+	ResetTelegramCounters();
 
 	m_power.len = sizeof(P1Power) - 1;
 	m_power.type = pTypeP1Power;
@@ -373,6 +372,14 @@ void P1MeterBase::InitP1EncryptionState()
 	m_gcmTag.reserve(GCMTagLength);
 }
 
+
+void P1MeterBase::ResetTelegramCounters()
+{
+	m_total_usage = 0;
+	m_total_deliv = 0;
+	m_tariff1_usage = 0;
+	m_tariff1_deliv = 0;
+}
 
 // Counters are cumulative Wh values (meter totals, not instantaneous Watts).
 // ESMR 4/5: allow up to 200 kWh jump to survive ~24 h reconnection gaps; rejects corrupt zero-readings.
@@ -475,9 +482,13 @@ bool P1MeterBase::MatchLine()
 				// x.8.0 is the total of all tariffs. A Luxembourg meter sends only this total, but Hungarian and
 				// Lithuanian meters send it together with the tariff counters. Domoticz adds up counter 1 and 2,
 				// so counter 1 gets the part of the total that is not in counter 2.
-				if (m_total_usage > m_power.powerusage2)
+				if (!m_total_usage)
+					UpdateEnergyCounter(m_power.powerusage1, m_tariff1_usage);
+				else if (m_total_usage > m_power.powerusage2)
 					UpdateEnergyCounter(m_power.powerusage1, m_total_usage - m_power.powerusage2);
-				if (m_total_deliv > m_power.powerdeliv2)
+				if (!m_total_deliv)
+					UpdateEnergyCounter(m_power.powerdeliv1, m_tariff1_deliv);
+				else if (m_total_deliv > m_power.powerdeliv2)
 					UpdateEnergyCounter(m_power.powerdeliv1, m_total_deliv - m_power.powerdeliv2);
 
 				m_avr_rate_limit[0].Add_Usage(m_powerusel1);
@@ -811,12 +822,9 @@ bool P1MeterBase::MatchLine()
 				case P1TYPE_POWERUSAGE:
 					temp_usage = (unsigned long)std::llround(std::stod(sValue) * 1000.0);
 					if (l_buffer[8] == 0x30)
-						m_total_usage = temp_usage; // total of all tariffs, handled at the end of the telegram
+						m_total_usage = temp_usage; // total of all tariffs
 					else if (l_buffer[8] == 0x31)
-					{
-						if (!m_total_usage)
-							UpdateEnergyCounter(m_power.powerusage1, temp_usage);
-					}
+						m_tariff1_usage = temp_usage; // counter 1 is updated at the end of the telegram
 					else if (l_buffer[8] == 0x32)
 						UpdateEnergyCounter(m_power.powerusage2, temp_usage);
 					break;
@@ -825,10 +833,7 @@ bool P1MeterBase::MatchLine()
 					if (l_buffer[8] == 0x30)
 						m_total_deliv = temp_usage;
 					else if (l_buffer[8] == 0x31)
-					{
-						if (!m_total_deliv)
-							UpdateEnergyCounter(m_power.powerdeliv1, temp_usage);
-					}
+						m_tariff1_deliv = temp_usage;
 					else if (l_buffer[8] == 0x32)
 						UpdateEnergyCounter(m_power.powerdeliv2, temp_usage);
 					break;
@@ -1301,6 +1306,7 @@ void P1MeterBase::ParseP1Data(const uint8_t* pDataIn, const int LenIn, const boo
 		m_msgLen = 0;
 		m_exclmarkfound = 0;
 		m_p1_mbus_type = P1MBusType::deviceType_Unknown;
+		ResetTelegramCounters();
 	}
 
 	// single pass: parse lines and accumulate CRC simultaneously
