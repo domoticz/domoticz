@@ -5033,16 +5033,22 @@ namespace http
 
 		void CWebServer::RestoreDatabase(WebEmSession& session, const request& req, std::string& redirect_uri)
 		{
-			redirect_uri = "/index.html";
 			if (session.rights != 2)
 			{
 				session.reply_status = reply::forbidden;
 				return; // Only admin user allowed
 			}
 
+			// A value that does not start with '/' is sent back as the response body,
+			// so the page can tell a failed restore from a successful one.
+			const std::string resultOK = R"({"status":"OK","title":"RestoreDatabase"})";
+			const std::string resultError = R"({"status":"ERR","title":"RestoreDatabase"})";
+			redirect_uri = resultError;
+
 			std::string dbasefile = request::findValue(&req, "dbasefile");
 			if (dbasefile.empty())
 			{
+				_log.Log(LOG_ERROR, "Restore Database: No database file received!");
 				return;
 			}
 
@@ -5061,6 +5067,14 @@ namespace http
 					return;
 				}
 				outfile.write(dbasefile.data(), static_cast<std::streamsize>(dbasefile.size()));
+				outfile.close();
+				if (!outfile.good())
+				{
+					// A truncated file could still pass validation, so never restore it
+					_log.Log(LOG_ERROR, "Restore Database: Error writing temp file (disk full?)");
+					std::remove(tempPath.c_str());
+					return;
+				}
 			}
 			// Release the in-memory copy of the uploaded file before the restore runs
 			dbasefile.clear();
@@ -5073,7 +5087,20 @@ namespace http
 			m_mainworker.m_eventsystem.StopEventSystem(false);
 			m_mainworker.m_notificationsystem.Stop();
 
-			bool bOK = m_sql.RestoreDatabaseFromFile(tempPath);
+			// Hardware and event system are stopped now, so nothing may skip the restart below
+			bool bOK = false;
+			try
+			{
+				bOK = m_sql.RestoreDatabaseFromFile(tempPath);
+			}
+			catch (const std::exception& e)
+			{
+				_log.Log(LOG_ERROR, "Restore Database: Exception: %s", e.what());
+			}
+			catch (...)
+			{
+				_log.Log(LOG_ERROR, "Restore Database: Unknown exception!");
+			}
 
 			std::remove(tempPath.c_str());
 
@@ -5094,6 +5121,9 @@ namespace http
 			m_mainworker.m_eventsystem.SetEnabled(m_sql.m_bEnableEventSystem);
 			m_mainworker.m_eventsystem.StartEventSystem();
 			m_mainworker.m_notificationsystem.Notify(Notification::DZ_START, Notification::STATUS_INFO);
+
+			if (bOK)
+				redirect_uri = resultOK;
 		}
 
 		/**

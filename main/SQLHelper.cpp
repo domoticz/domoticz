@@ -716,6 +716,7 @@ bool CSQLHelper::OpenDatabase()
 	{
 		_log.Log(LOG_ERROR, "Error opening SQLite3 database: %s", sqlite3_errmsg(m_dbase));
 		sqlite3_close(m_dbase);
+		m_dbase = nullptr;
 		return false;
 	}
 	std::string pragma_journal_mode = "PRAGMA journal_mode = " + m_journal_mode;
@@ -10652,7 +10653,7 @@ bool CSQLHelper::CopyFileBinary(const std::string& src, const std::string& dst)
 			out.write(buf, bytesRead);
 	}
 	out.flush();
-	return out.good();
+	return !in.bad() && out.good();
 }
 
 bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
@@ -10697,17 +10698,24 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 	}
 	_log.Log(LOG_STATUS, "Restore Database: Source file validated OK.");
 
-	// 2. Create a safety backup of the current database for rollback.
-	//    This is a plain file copy performed before closing the database handle,
-	//    so it does not interfere with SQLite's own locking / backup API.
-	const std::string backupPath = m_dbase_name + ".pre-restore";
-	if (!CopyFileBinary(m_dbase_name, backupPath))
-	{
-		_log.Log(LOG_ERROR, "Restore Database: Could not create pre-restore backup! Aborting to prevent data loss.");
+	// Opening runs the upgrade steps on the restored content, which can throw.
+	// Treat that as a failed open so the rollback still happens.
+	auto tryOpenDatabase = [this]() {
+		try
+		{
+			if (OpenDatabase())
+				return true;
+		}
+		catch (const std::exception& e)
+		{
+			_log.Log(LOG_ERROR, "Restore Database: Exception while opening the database: %s", e.what());
+		}
+		sqlite3_close(m_dbase);
+		m_dbase = nullptr;
 		return false;
-	}
+	};
 
-	// 3. Capture original file ownership before closing the database
+	// 2. Capture original file ownership before closing the database
 #ifndef WIN32
 	uid_t original_uid = 0;
 	gid_t original_gid = 0;
@@ -10723,12 +10731,33 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 	}
 #endif
 
-	// 4. Stop the background thread
+	// 3. Stop the background thread
 	StopThread();
 
-	// 5. Close the current database handle
+	// 4. Close the current database handle
 	sqlite3_close(m_dbase);
 	m_dbase = nullptr;
+
+	// 5. Create a safety backup of the current database for rollback. This must
+	//    happen after the close: until then recent changes can still be in the
+	//    write-ahead log instead of in the database file.
+	const std::string backupPath = m_dbase_name + ".pre-restore";
+	if (!CopyFileBinary(m_dbase_name, backupPath))
+	{
+		_log.Log(LOG_ERROR, "Restore Database: Could not create pre-restore backup! Aborting to prevent data loss.");
+		std::remove(backupPath.c_str());
+		tryOpenDatabase(); // Also restarts background thread
+		return false;
+	}
+
+	// The backup is the only copy of the old database, so it is only removed
+	// once it has been copied back
+	auto rollback = [this, &backupPath]() {
+		if (CopyFileBinary(backupPath, m_dbase_name))
+			std::remove(backupPath.c_str());
+		else
+			_log.Log(LOG_ERROR, "Restore Database: Rollback copy failed! The previous database is kept as: %s", backupPath.c_str());
+	};
 
 	// 6. Copy the source file to the database location using buffered I/O
 	//    (64 KB buffer — never loads the entire file into memory)
@@ -10736,11 +10765,8 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 	if (!CopyFileBinary(sourceFilePath, m_dbase_name))
 	{
 		_log.Log(LOG_ERROR, "Restore Database: Write error while copying database file! Attempting rollback...");
-		// Try to restore the original database from the pre-restore backup
-		if (!CopyFileBinary(backupPath, m_dbase_name))
-			_log.Log(LOG_ERROR, "Restore Database: Rollback copy failed - database may be in an inconsistent state!");
-		OpenDatabase(); // Also restarts background thread
-		std::remove(backupPath.c_str());
+		rollback();
+		tryOpenDatabase(); // Also restarts background thread
 		return false;
 	}
 
@@ -10756,19 +10782,12 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 #endif
 
 	// 8. Reopen the database
-	if (!OpenDatabase())
+	if (!tryOpenDatabase())
 	{
 		_log.Log(LOG_ERROR, "Restore Database: Error opening new database! Attempting rollback...");
-		// Try to restore the original database from the pre-restore backup
-		if (!CopyFileBinary(backupPath, m_dbase_name))
-			_log.Log(LOG_ERROR, "Restore Database: Rollback copy failed - database may be in an inconsistent state!");
-		if (!OpenDatabase()) // Also restarts background thread
-		{
+		rollback();
+		if (!tryOpenDatabase()) // Also restarts background thread
 			_log.Log(LOG_ERROR, "Restore Database: CRITICAL - Cannot recover database!");
-			std::remove(backupPath.c_str());
-			return false;
-		}
-		std::remove(backupPath.c_str());
 		return false;
 	}
 
