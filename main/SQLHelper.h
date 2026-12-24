@@ -330,7 +330,6 @@ public:
 	void CloseDatabase();
 
 	bool BackupDatabase(const std::string &OutputFile);
-	bool RestoreDatabase(const std::string &dbase);
 	bool RestoreDatabaseFromFile(const std::string &sourceFilePath);
 
 	// Validates that a string is a real YYYY-MM-DD calendar date. Public so callers

@@ -5045,15 +5045,15 @@ namespace http
 			const std::string resultError = R"({"status":"ERR","title":"RestoreDatabase"})";
 			redirect_uri = resultError;
 
-			std::string dbasefile = request::findValue(&req, "dbasefile");
-			if (dbasefile.empty())
+			// Used by reference: a database can be large
+			const auto itUpload = req.parameters.find("dbasefile");
+			if (itUpload == req.parameters.end() || itUpload->second.empty())
 			{
 				_log.Log(LOG_ERROR, "Restore Database: No database file received!");
 				return;
 			}
 
-			// Write the uploaded content to a temp file immediately so the in-memory
-			// string can be released before we invoke the restore, reducing peak RAM usage.
+			// Write the uploaded content to a temp file, the restore works from disk
 #ifdef WIN32
 			std::string tempPath = szUserDataFolder + "restore.db";
 #else
@@ -5066,6 +5066,7 @@ namespace http
 					_log.Log(LOG_ERROR, "Restore Database: Could not write temp file!");
 					return;
 				}
+				const std::string &dbasefile = itUpload->second;
 				outfile.write(dbasefile.data(), static_cast<std::streamsize>(dbasefile.size()));
 				outfile.close();
 				if (!outfile.good())
@@ -5076,10 +5077,6 @@ namespace http
 					return;
 				}
 			}
-			// Release the in-memory copy of the uploaded file before the restore runs
-			dbasefile.clear();
-			dbasefile.shrink_to_fit();
-
 			m_mainworker.StopDomoticzHardware();
 			// Pass false to preserve the Python event sub-interpreter.
 			// Destroying and recreating it crashes on Python 3.13 due to
