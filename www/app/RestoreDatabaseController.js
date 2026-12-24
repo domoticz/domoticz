@@ -38,8 +38,8 @@ define(['app'], function (app) {
 							}
 						}
 					}
-				},
-				timeout: 600000
+				}
+				// No timeout: a large database over a slow link takes long
 			}).then(function successCallback(response) {
 				if (response.data && response.data.status === 'OK') {
 					handleRestoreComplete();
@@ -105,7 +105,7 @@ define(['app'], function (app) {
 		}
 
 		$scope.onSubmit = function () {
-			if (typeof $scope.file == 'undefined') {
+			if (!$scope.file) {
 				return;
 			}
 			bootbox.confirm($.t('Are you sure you want to restore this database? Current data will be overwritten.'), function (result) {

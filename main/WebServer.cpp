@@ -150,6 +150,8 @@ namespace http
 			return result;
 		}
 
+		static std::string GetDatabaseFolder();
+
 		bool CWebServer::StartServer(server_settings& settings, const std::string& serverpath, const bool bIgnoreUsernamePassword)
 		{
 			if (!settings.is_enabled())
@@ -169,6 +171,10 @@ namespace http
 				iProxyHeaderFamily = static_cast<int>(ProxyHeaderFamily::XForwardedFor);
 			}
 			settings.trusted_proxy_header_family = static_cast<ProxyHeaderFamily>(iProxyHeaderFamily);
+
+			// Large uploads (database restore) go to disk, next to the database: /tmp
+			// is held in memory on many systems
+			settings.body_spill_directory = GetDatabaseFolder() + "uploads";
 
 			m_server_alias = (settings.is_secure() == true) ? "SSL" : "HTTP";
 
@@ -348,6 +354,7 @@ namespace http
 
 			m_pWebEm->RegisterActionCode("reloadpiface", [this](auto&& session, auto&& req, auto&& redirect_uri) { ReloadPiFace(session, req, redirect_uri); });
 			m_pWebEm->RegisterActionCode("restoredatabase", [this](auto&& session, auto&& req, auto&& redirect_uri) { RestoreDatabase(session, req, redirect_uri); });
+			m_pWebEm->AllowFileUpload("restoredatabase");
 			m_pWebEm->RegisterActionCode("sbfspotimportolddata", [this](auto&& session, auto&& req, auto&& redirect_uri) { SBFSpotImportOldData(session, req, redirect_uri); });
 
 			// Passkey/WebAuthn commands (bypass authentication - needed during login)
@@ -5031,6 +5038,14 @@ namespace http
 			}
 		}
 
+		/// The directory of the database, with a trailing separator
+		static std::string GetDatabaseFolder()
+		{
+			const std::string &name = m_sql.GetDatabaseName();
+			const size_t pos = name.find_last_of("/\\");
+			return (pos == std::string::npos) ? std::string("./") : name.substr(0, pos + 1);
+		}
+
 		void CWebServer::RestoreDatabase(WebEmSession& session, const request& req, std::string& redirect_uri)
 		{
 			if (session.rights != 2)
@@ -5045,38 +5060,17 @@ namespace http
 			const std::string resultError = R"({"status":"ERR","title":"RestoreDatabase"})";
 			redirect_uri = resultError;
 
-			// Used by reference: a database can be large
-			const auto itUpload = req.parameters.find("dbasefile");
-			if (itUpload == req.parameters.end() || itUpload->second.empty())
+			// Write the uploaded file next to the database, the restore works from disk.
+			// A large upload is already on disk, a small one is still in memory.
+			const std::string tempPath = GetDatabaseFolder() + "restore.db";
+			if (!req.save_upload("dbasefile", tempPath))
 			{
-				_log.Log(LOG_ERROR, "Restore Database: No database file received!");
+				// A truncated file could still pass validation, so never restore it
+				_log.Log(LOG_ERROR, "Restore Database: No database file received, or it could not be written (disk full?)");
+				std::remove(tempPath.c_str());
 				return;
 			}
 
-			// Write the uploaded content to a temp file, the restore works from disk
-#ifdef WIN32
-			std::string tempPath = szUserDataFolder + "restore.db";
-#else
-			std::string tempPath = "/tmp/restore.db";
-#endif
-			{
-				std::ofstream outfile(tempPath, std::ios::binary | std::ios::trunc);
-				if (!outfile.is_open())
-				{
-					_log.Log(LOG_ERROR, "Restore Database: Could not write temp file!");
-					return;
-				}
-				const std::string &dbasefile = itUpload->second;
-				outfile.write(dbasefile.data(), static_cast<std::streamsize>(dbasefile.size()));
-				outfile.close();
-				if (!outfile.good())
-				{
-					// A truncated file could still pass validation, so never restore it
-					_log.Log(LOG_ERROR, "Restore Database: Error writing temp file (disk full?)");
-					std::remove(tempPath.c_str());
-					return;
-				}
-			}
 			m_mainworker.StopDomoticzHardware();
 			// Pass false to preserve the Python event sub-interpreter.
 			// Destroying and recreating it crashes on Python 3.13 due to

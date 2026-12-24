@@ -324,6 +324,7 @@ public:
 	~CSQLHelper();
 
 	void SetDatabaseName(const std::string &DBName);
+	const std::string &GetDatabaseName() const { return m_dbase_name; }
 	void SetJournalMode(const std::string &mode);
 
 	bool OpenDatabase();
