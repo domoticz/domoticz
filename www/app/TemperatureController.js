@@ -1,6 +1,6 @@
-define(['app', 'livesocket', 'widgets/dzBar'], function (app) {
+define(['app', 'livesocket', 'widgets/dzBar', 'widgets/dzRoomPlanEditor'], function (app) {
 
-	app.factory('tempEditService', ['dzBarService', '$rootScope', function (dzBarService, $rootScope) {
+	app.factory('tempEditService', ['dzBarService', 'dzRoomPlanEditor', '$rootScope', function (dzBarService, dzRoomPlanEditor, $rootScope) {
 		function openDialog(device) {
 			var idx      = device.idx;
 			var name     = device.Name;
@@ -36,6 +36,7 @@ define(['app', 'livesocket', 'widgets/dzBar'], function (app) {
 				dzBarService.loadForKey(device.Color || '', sensorKey);
 				dzBarService.attachBarButton($form, idx, name);
 			}
+			dzRoomPlanEditor.attach($form, idx);
 
 			$(dialogId).i18n();
 			$(dialogId).dialog('open');
@@ -264,6 +265,10 @@ define(['app', 'livesocket', 'widgets/dzBar'], function (app) {
 
 			$scope.$on('device_update', function (event, deviceData) {
 				RefreshItem(deviceData);
+			});
+
+			$scope.$on('device_plans_changed', function () {
+				ShowTemps();
 			});
 
 			var dialog_edittempdevice_buttons = {};

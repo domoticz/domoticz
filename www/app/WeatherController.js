@@ -1,6 +1,6 @@
-define(['app', 'livesocket', 'widgets/dzBar'], function (app) {
+define(['app', 'livesocket', 'widgets/dzBar', 'widgets/dzRoomPlanEditor'], function (app) {
 
-	app.factory('weatherEditService', ['dzBarService', function (dzBarService) {
+	app.factory('weatherEditService', ['dzBarService', 'dzRoomPlanEditor', function (dzBarService, dzRoomPlanEditor) {
 		function openDialog(device) {
 			var idx  = device.idx;
 			var name = device.Name;
@@ -45,6 +45,7 @@ define(['app', 'livesocket', 'widgets/dzBar'], function (app) {
 			var $form = $(dialogId + ' form');
 			$form.find('.dz-bar-btn').remove();
 			dzBarService.attachBarButton($form, idx, name);
+			dzRoomPlanEditor.attach($form, idx);
 
 			$(dialogId).i18n();
 			$(dialogId).dialog('open');
@@ -195,6 +196,10 @@ define(['app', 'livesocket', 'widgets/dzBar'], function (app) {
 
 			$scope.$on('device_update', function (event, deviceData) {
 				RefreshItem(deviceData);
+			});
+
+			$scope.$on('device_plans_changed', function () {
+				ShowWeathers();
 			});
 
 
