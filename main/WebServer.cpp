@@ -58,6 +58,7 @@
 
 #include "../hardware/Limitless.h"
 
+extern http::server::CWebServerHelper m_webservers;
 extern std::string szStartupFolder;
 extern std::string szUserDataFolder;
 extern std::string szWWWFolder;
@@ -171,6 +172,7 @@ namespace http
 				iProxyHeaderFamily = static_cast<int>(ProxyHeaderFamily::XForwardedFor);
 			}
 			settings.trusted_proxy_header_family = static_cast<ProxyHeaderFamily>(iProxyHeaderFamily);
+			m_iProxyHeaderFamily = iProxyHeaderFamily;
 
 			// Large uploads (database restore) go to disk, next to the database: /tmp
 			// is held in memory on many systems
@@ -284,36 +286,8 @@ namespace http
 			m_pWebEm->SetSessionCookieName("DMZSID");
 			m_pWebEm->SetSessionStore(this);
 
-			LoadUsers();
-
-			std::string TrustedNetworks;
-			if (m_sql.GetPreferencesVar("WebLocalNetworks", TrustedNetworks))
-			{
-				std::vector<std::string> strarray;
-				StringSplit(TrustedNetworks, ";", strarray);
-				for (const auto& str : strarray)
-					m_pWebEm->AddTrustedNetworks(str);
-			}
-
-			std::string sAllowedCorsOrigins;
-			int nCorsAllowTrusted = 0;
-			m_sql.GetPreferencesVar("WebAllowedCORSOrigins", sAllowedCorsOrigins);
-			m_sql.GetPreferencesVar("WebCORSAllowTrustedNetworks", nCorsAllowTrusted);
-			m_pWebEm->SetCorsPolicy(ParseCorsOrigins(sAllowedCorsOrigins), nCorsAllowTrusted != 0);
-			if (sAllowedCorsOrigins.find('*') != std::string::npos)
-				_log.Log(LOG_STATUS, "SECURITY RISK! CORS origin '*' is configured: every website can call the API from a browser on a trusted network! Restrict 'Allowed CORS origins' in Settings/Security to specific origins.");
-			if (bIgnoreUsernamePassword)
-			{
-				m_pWebEm->AddTrustedNetworks("0.0.0.0/0");	// IPv4
-				m_pWebEm->AddTrustedNetworks("::");	// IPv6
-				_log.Log(LOG_ERROR, "SECURITY RISK! Allowing access without username/password as all incoming traffic is considered trusted! Change admin password asap and restart Domoticz!");
-
-				if (m_users.empty())
-				{
-					AddUser(99999, "tmpadmin", "tmpadmin", "", "", (_eUserRights)URIGHTS_ADMIN, 0x1F);
-					_log.Debug(DEBUG_AUTH, "[Start server] Added tmpadmin User as no active Users where found!");
-				}
-			}
+			m_bIgnoreUsernamePassword = bIgnoreUsernamePassword;
+			ReloadSecuritySettings();
 
 			// register callbacks
 			if (m_iamsettings.is_enabled())
@@ -1007,6 +981,54 @@ namespace http
 			if (result.empty() || (std::stoi(result[0][0]) == 0))
 				return true; // nothing shared means every device
 			return (std::atoi(result[0][1].c_str()) > 0);
+		}
+
+		void CWebServer::ReloadSecuritySettings()
+		{
+			if (m_pWebEm == nullptr)
+				return;
+
+			LoadUsers();
+
+			int iProxyHeaderFamily = static_cast<int>(ProxyHeaderFamily::XForwardedFor);
+			m_sql.GetPreferencesVar("WebProxyHeaderFamily", iProxyHeaderFamily);
+			if (iProxyHeaderFamily != m_iProxyHeaderFamily)
+				_log.Log(LOG_STATUS, "WebServer: Proxy header family changed, restart Domoticz to apply it.");
+
+			m_pWebEm->ClearTrustedNetworks();
+			std::string TrustedNetworks;
+			if (m_sql.GetPreferencesVar("WebLocalNetworks", TrustedNetworks))
+			{
+				std::vector<std::string> strarray;
+				StringSplit(TrustedNetworks, ";", strarray);
+				for (const auto& str : strarray)
+					m_pWebEm->AddTrustedNetworks(str);
+			}
+
+			std::string sAllowedCorsOrigins;
+			int nCorsAllowTrusted = 0;
+			m_sql.GetPreferencesVar("WebAllowedCORSOrigins", sAllowedCorsOrigins);
+			m_sql.GetPreferencesVar("WebCORSAllowTrustedNetworks", nCorsAllowTrusted);
+			m_pWebEm->SetCorsPolicy(ParseCorsOrigins(sAllowedCorsOrigins), nCorsAllowTrusted != 0);
+			if (sAllowedCorsOrigins.find('*') != std::string::npos)
+				_log.Log(LOG_STATUS, "SECURITY RISK! CORS origin '*' is configured: every website can call the API from a browser on a trusted network! Restrict 'Allowed CORS origins' in Settings/Security to specific origins.");
+
+			int nAllowPlainBasicAuth = 0;
+			m_sql.GetPreferencesVar("AllowPlainBasicAuth", nAllowPlainBasicAuth);
+			m_pWebEm->SetAllowPlainBasicAuth(nAllowPlainBasicAuth != 0);
+
+			if (m_bIgnoreUsernamePassword)
+			{
+				m_pWebEm->AddTrustedNetworks("0.0.0.0/0");	// IPv4
+				m_pWebEm->AddTrustedNetworks("::");	// IPv6
+				_log.Log(LOG_ERROR, "SECURITY RISK! Allowing access without username/password as all incoming traffic is considered trusted! Change admin password asap and restart Domoticz!");
+
+				if (m_users.empty())
+				{
+					AddUser(99999, "tmpadmin", "tmpadmin", "", "", (_eUserRights)URIGHTS_ADMIN, 0x1F);
+					_log.Debug(DEBUG_AUTH, "[Start server] Added tmpadmin User as no active Users where found!");
+				}
+			}
 		}
 
 		void CWebServer::LoadUsers()
@@ -5071,6 +5093,13 @@ namespace http
 				return;
 			}
 
+			// Refuse a file that cannot be restored before anything is stopped
+			if (!m_sql.IsRestorableDatabase(tempPath))
+			{
+				std::remove(tempPath.c_str());
+				return;
+			}
+
 			m_mainworker.StopDomoticzHardware();
 			// Pass false to preserve the Python event sub-interpreter.
 			// Destroying and recreating it crashes on Python 3.13 due to
@@ -5094,6 +5123,11 @@ namespace http
 			}
 
 			std::remove(tempPath.c_str());
+
+			// The users, passwords and trusted networks of the restored database
+			// apply from now on, not the ones read at startup
+			if (bOK)
+				m_webservers.ReloadSecuritySettings();
 
 			if (!bOK)
 				_log.Log(LOG_ERROR, "Restore Database: Restore failed, restarting hardware with existing database");

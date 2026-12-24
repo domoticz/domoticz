@@ -331,6 +331,8 @@ public:
 	void CloseDatabase();
 
 	bool BackupDatabase(const std::string &OutputFile);
+	/// Is this a database this version can restore? Logs why not.
+	bool IsRestorableDatabase(const std::string& sourceFilePath);
 	bool RestoreDatabaseFromFile(const std::string &sourceFilePath);
 
 	// Validates that a string is a real YYYY-MM-DD calendar date. Public so callers

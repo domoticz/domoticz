@@ -114,6 +114,14 @@ namespace http {
 			}
 		}
 		
+		void CWebServerHelper::ReloadSecuritySettings()
+		{
+			for (auto &it : serverCollection)
+			{
+				it->ReloadSecuritySettings();
+			}
+		}
+
 		void CWebServerHelper::ClearUserPasswords()
 		{
 			for (auto &it : serverCollection)

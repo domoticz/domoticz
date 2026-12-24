@@ -21,6 +21,7 @@ namespace http {
 			void SetWebTheme(const std::string &themename);
 			void SetWebRoot(const std::string &webRoot);
 			void LoadUsers();
+			void ReloadSecuritySettings();
 			void ClearUserPasswords();
 			void ReloadTrustedNetworks();
 			void ReloadCorsPolicy();

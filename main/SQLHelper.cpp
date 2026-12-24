@@ -10564,11 +10564,8 @@ bool CSQLHelper::CopyFileBinary(const std::string& src, const std::string& dst)
 	return !in.bad() && out.good();
 }
 
-bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
+bool CSQLHelper::IsRestorableDatabase(const std::string& sourceFilePath)
 {
-	_log.Log(LOG_STATUS, "Restore Database: Starting...");
-
-	// 1. Validate that the source file is a valid Domoticz SQLite database
 	sqlite3* dbase_restore = nullptr;
 	int rc = sqlite3_open(sourceFilePath.c_str(), &dbase_restore);
 	if (rc)
@@ -10585,8 +10582,9 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 
 	sqlite3_stmt* statement = nullptr;
 	rc = sqlite3_prepare_v2(dbase_restore,
-		"SELECT sValue FROM Preferences WHERE (Key='DB_Version')", -1, &statement, nullptr);
+		"SELECT nValue FROM Preferences WHERE (Key='DB_Version')", -1, &statement, nullptr);
 	bool validDomoticzDatabase = (rc == SQLITE_OK) && (sqlite3_step(statement) == SQLITE_ROW);
+	const int dbversion = validDomoticzDatabase ? sqlite3_column_int(statement, 0) : 0;
 	sqlite3_finalize(statement);
 	statement = nullptr;
 	if (validDomoticzDatabase)
@@ -10604,6 +10602,21 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 		_log.Log(LOG_ERROR, "Restore Database: Not a valid Domoticz database!");
 		return false;
 	}
+	if (dbversion > DB_VERSION)
+	{
+		_log.Log(LOG_ERROR, "Restore Database: The database is from a newer Domoticz version, update Domoticz first!");
+		return false;
+	}
+	return true;
+}
+
+bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
+{
+	_log.Log(LOG_STATUS, "Restore Database: Starting...");
+
+	// 1. Validate that the source file is a Domoticz database we can use
+	if (!IsRestorableDatabase(sourceFilePath))
+		return false;
 	_log.Log(LOG_STATUS, "Restore Database: Source file validated OK.");
 
 	// Opening runs the upgrade steps on the restored content, which can throw.

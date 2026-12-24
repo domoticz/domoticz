@@ -91,6 +91,8 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 	void ReloadCustomSwitchIcons();
 
 	void LoadUsers();
+	/// (Re)read users, trusted networks, CORS and basic authentication from the database
+	void ReloadSecuritySettings();
 	void AddUser(unsigned long ID, const std::string &username, const std::string &password, const std::string& mfatoken, const std::string& passkeys, int userrights, int activetabs, const std::string &pemfile = "", uint32_t refreshexpire = 0, const std::string &signingsecret = "", time_t accept_legacy_until = 0);
 	void ClearUserPasswords();
 	bool FindAdminUser();
@@ -561,6 +563,9 @@ private:
 
     void Cmd_TellstickApplySettings(WebEmSession &session, const request &req, Json::Value &root);
 	std::shared_ptr<std::thread> m_thread;
+	bool m_bIgnoreUsernamePassword{ false };
+			/// The proxy header family this server was started with, it cannot change while running
+			int m_iProxyHeaderFamily{ 0 };
 
 	struct _tWebCommand
 	{
