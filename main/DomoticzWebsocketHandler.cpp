@@ -500,6 +500,19 @@ namespace http {
 				}
 			}
 
+			// The live log holds admin-only data (usernames, IP addresses, unshared device names)
+			if (szTopic == "log" && m_session.rights != URIGHTS_ADMIN)
+			{
+				_log.Debug(DEBUG_WEBSERVER, "WebSocket subscribe: rejected log topic, insufficient rights (user '%s')", m_session.username.c_str());
+				Json::Value resp;
+				resp["request"] = szEvent;
+				resp["event"] = "subscribed";
+				resp["requestid"] = value["requestid"];
+				resp["error"] = "Forbidden";
+				MyWrite(JSonToFormatString(resp));
+				return true;
+			}
+
 			subscribeTo(szTopic);
 			Json::Value jsonValue;
 			jsonValue["request"] = szEvent;
@@ -666,6 +679,8 @@ namespace http {
 		void CDomoticzWebsocketHandler::SendLogMessage(const int iLevel, const std::string& szMessage)
 		{
 			if (!isSubscribed("log"))
+				return;
+			if (m_session.rights != URIGHTS_ADMIN)
 				return;
 			Json::Value json;
 			json["event"] = "log";
