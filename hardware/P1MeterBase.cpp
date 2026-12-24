@@ -310,6 +310,8 @@ void P1MeterBase::Init()
 
 	memset(&m_power, 0, sizeof(m_power));
 	memset(&m_gas, 0, sizeof(m_gas));
+	m_total_usage = 0;
+	m_total_deliv = 0;
 
 	m_power.len = sizeof(P1Power) - 1;
 	m_power.type = pTypeP1Power;
@@ -371,6 +373,15 @@ void P1MeterBase::InitP1EncryptionState()
 	m_gcmTag.reserve(GCMTagLength);
 }
 
+
+// Counters are cumulative Wh values (meter totals, not instantaneous Watts).
+// ESMR 4/5: allow up to 200 kWh jump to survive ~24 h reconnection gaps; rejects corrupt zero-readings.
+// Unsigned underflow when value < counter → result wraps to huge value → correctly rejected.
+void P1MeterBase::UpdateEnergyCounter(uint32_t& counter, const unsigned long value)
+{
+	if (!counter || (value - counter < (m_p1version >= 4 ? 200000UL : P1MAXPHASEPOWER)))
+		counter = value;
+}
 
 bool P1MeterBase::MatchLine()
 {
@@ -461,6 +472,14 @@ bool P1MeterBase::MatchLine()
 
 			if (l_exclmarkfound)
 			{
+				// x.8.0 is the total of all tariffs. A Luxembourg meter sends only this total, but Hungarian and
+				// Lithuanian meters send it together with the tariff counters. Domoticz adds up counter 1 and 2,
+				// so counter 1 gets the part of the total that is not in counter 2.
+				if (m_total_usage > m_power.powerusage2)
+					UpdateEnergyCounter(m_power.powerusage1, m_total_usage - m_power.powerusage2);
+				if (m_total_deliv > m_power.powerdeliv2)
+					UpdateEnergyCounter(m_power.powerdeliv1, m_total_deliv - m_power.powerdeliv2);
+
 				m_avr_rate_limit[0].Add_Usage(m_powerusel1);
 				m_avr_rate_limit[1].Add_Usage(m_powerusel2);
 				m_avr_rate_limit[2].Add_Usage(m_powerusel3);
@@ -790,44 +809,28 @@ bool P1MeterBase::MatchLine()
 					m_p1_mbus_channel = l_buffer[2];
 					break;
 				case P1TYPE_POWERUSAGE:
-					temp_usage = (unsigned long)(std::stof(sValue) * 1000.0F);
-					if ((l_buffer[8] & 0xFE) == 0x30)
+					temp_usage = (unsigned long)std::llround(std::stod(sValue) * 1000.0);
+					if (l_buffer[8] == 0x30)
+						m_total_usage = temp_usage; // total of all tariffs, handled at the end of the telegram
+					else if (l_buffer[8] == 0x31)
 					{
-						// map tariff IDs 0 (Lux) and 1 (Bel, Nld) both to powerusage1
-						// powerusageX are cumulative Wh counters (meter totals, not instantaneous Watts).
-						// ESMR 4/5: allow up to 200 kWh jump to survive ~24 h reconnection gaps; rejects corrupt zero-readings.
-						// Unsigned underflow when temp_usage < previous → result wraps to huge value → correctly rejected.
-						if (!m_power.powerusage1)
-							m_power.powerusage1 = temp_usage;
-						else if (temp_usage - m_power.powerusage1 < (m_p1version >= 4 ? 200000UL : P1MAXPHASEPOWER))
-							m_power.powerusage1 = temp_usage;
+						if (!m_total_usage)
+							UpdateEnergyCounter(m_power.powerusage1, temp_usage);
 					}
 					else if (l_buffer[8] == 0x32)
-					{
-						if (!m_power.powerusage2)
-							m_power.powerusage2 = temp_usage;
-						else if (temp_usage - m_power.powerusage2 < (m_p1version >= 4 ? 200000UL : P1MAXPHASEPOWER))
-							m_power.powerusage2 = temp_usage;
-					}
+						UpdateEnergyCounter(m_power.powerusage2, temp_usage);
 					break;
 				case P1TYPE_POWERDELIV:
-					temp_usage = (unsigned long)(std::stof(sValue) * 1000.0F);
-					if ((l_buffer[8] & 0xFE) == 0x30)
+					temp_usage = (unsigned long)std::llround(std::stod(sValue) * 1000.0);
+					if (l_buffer[8] == 0x30)
+						m_total_deliv = temp_usage;
+					else if (l_buffer[8] == 0x31)
 					{
-						// map tariff IDs 0 (Lux) and 1 (Bel, Nld) both to powerdeliv1
-						// powerdelivX are cumulative Wh counters. Same guard as powerusageX above.
-						if (!m_power.powerdeliv1)
-							m_power.powerdeliv1 = temp_usage;
-						else if (temp_usage - m_power.powerdeliv1 < (m_p1version >= 4 ? 200000UL : P1MAXPHASEPOWER))
-							m_power.powerdeliv1 = temp_usage;
+						if (!m_total_deliv)
+							UpdateEnergyCounter(m_power.powerdeliv1, temp_usage);
 					}
 					else if (l_buffer[8] == 0x32)
-					{
-						if (!m_power.powerdeliv2)
-							m_power.powerdeliv2 = temp_usage;
-						else if (temp_usage - m_power.powerdeliv2 < (m_p1version >= 4 ? 200000UL : P1MAXPHASEPOWER))
-							m_power.powerdeliv2 = temp_usage;
-					}
+						UpdateEnergyCounter(m_power.powerdeliv2, temp_usage);
 					break;
 				case P1TYPE_TARIFF_INDICATOR:
 				{

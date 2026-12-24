@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Verify that a P1 smart meter shows the same energy totals as the meter itself.
+
+Purpose
+-------
+A telegram can hold the energy counters in different ways:
+
+  - The Netherlands and Belgium send one counter per tariff (1-0:1.8.1 and
+    1-0:1.8.2).
+  - Luxembourg sends only the total of all tariffs (1-0:1.8.0).
+  - Hungary and Lithuania send the total and up to four tariff counters.
+
+Domoticz stores two usage and two delivery counters and shows their sum. This
+script plays telegrams of each kind to the "P1 Smart Meter with LAN interface"
+hardware and checks the stored counters and the shown totals, for a first and
+for a later reading. Taking both the total and the tariff counters counts the
+second tariff twice.
+
+Usage
+-----
+    python test_p1_meter.py <path-to-domoticz.exe>
+
+It starts its own Domoticz on a free port with a throwaway database and
+userdata folder, so it never touches an existing installation. Domoticz takes
+a single-instance mutex, so no other instance may be running (see
+test/README.md). The run takes less than a minute.
+"""
+import os
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+
+from test_calibration import (EarlyExit, cmd, get_device, login, repo_root, start_domoticz)
+
+HTYPE_P1_LAN = 5
+TYPE_P1_POWER = "P1 Smart Meter"
+
+# (label, header lines, [(energy lines, expected "usage1;usage2;deliv1;deliv2" in Wh), ...])
+CASES = [
+    ("Netherlands, two tariffs", ["1-3:0.2.8(50)"], [
+        (["1-0:1.8.1(002130.115*kWh)", "1-0:1.8.2(000245.467*kWh)",
+          "1-0:2.8.1(000100.001*kWh)", "1-0:2.8.2(000200.002*kWh)"], (2130115, 245467, 100001, 200002)),
+        (["1-0:1.8.1(002130.116*kWh)", "1-0:1.8.2(000245.717*kWh)",
+          "1-0:2.8.1(000100.001*kWh)", "1-0:2.8.2(000201.502*kWh)"], (2130116, 245717, 100001, 201502)),
+    ]),
+    ("Netherlands, high counters", ["1-3:0.2.8(50)"], [
+        (["1-0:1.8.1(020183.681*kWh)", "1-0:1.8.2(034567.891*kWh)",
+          "1-0:2.8.1(000000.000*kWh)", "1-0:2.8.2(000000.000*kWh)"], (20183681, 34567891, 0, 0)),
+        (["1-0:1.8.1(020183.683*kWh)", "1-0:1.8.2(034567.893*kWh)",
+          "1-0:2.8.1(000000.000*kWh)", "1-0:2.8.2(000000.000*kWh)"], (20183683, 34567893, 0, 0)),
+    ]),
+    ("Luxembourg, total only", ["1-3:0.2.8(42)"], [
+        (["1-0:1.8.0(000273.764*kWh)", "1-0:2.8.0(012743.030*kWh)"], (273764, 0, 12743030, 0)),
+        (["1-0:1.8.0(000274.264*kWh)", "1-0:2.8.0(012744.030*kWh)"], (274264, 0, 12744030, 0)),
+    ]),
+    ("Hungary, total and tariffs", ["0-0:96.14.0(0001)"], [
+        (["1-0:1.8.0(000173.640*kWh)", "1-0:1.8.1(000047.719*kWh)", "1-0:1.8.2(000125.921*kWh)",
+          "1-0:1.8.3(000000.000*kWh)", "1-0:1.8.4(000000.000*kWh)",
+          "1-0:2.8.0(000627.177*kWh)", "1-0:2.8.1(000401.829*kWh)", "1-0:2.8.2(000225.348*kWh)",
+          "1-0:2.8.3(000000.000*kWh)", "1-0:2.8.4(000000.000*kWh)"], (47719, 125921, 401829, 225348)),
+        (["1-0:1.8.0(000175.140*kWh)", "1-0:1.8.1(000047.969*kWh)", "1-0:1.8.2(000127.171*kWh)",
+          "1-0:1.8.3(000000.000*kWh)", "1-0:1.8.4(000000.000*kWh)",
+          "1-0:2.8.0(000627.677*kWh)", "1-0:2.8.1(000402.329*kWh)", "1-0:2.8.2(000225.348*kWh)",
+          "1-0:2.8.3(000000.000*kWh)", "1-0:2.8.4(000000.000*kWh)"], (47969, 127171, 402329, 225348)),
+    ]),
+    ("Lithuania, no delivery tariffs", [], [
+        (["1-0:1.8.0(000721.825*kWh)", "1-0:1.8.1(000398.656*kWh)", "1-0:1.8.2(000323.169*kWh)",
+          "1-0:1.8.3(000000.000*kWh)", "1-0:1.8.4(000000.000*kWh)",
+          "1-0:2.8.0(000010.500*kWh)"], (398656, 323169, 10500, 0)),
+        (["1-0:1.8.0(000722.325*kWh)", "1-0:1.8.1(000398.656*kWh)", "1-0:1.8.2(000323.669*kWh)",
+          "1-0:1.8.3(000000.000*kWh)", "1-0:1.8.4(000000.000*kWh)",
+          "1-0:2.8.0(000010.750*kWh)"], (398656, 323669, 10750, 0)),
+    ]),
+    # Domoticz has two counters: everything that is not tariff 2 is in the first one
+    ("Lithuania, four tariffs", [], [
+        (["1-0:1.8.0(002000.000*kWh)", "1-0:1.8.1(000800.000*kWh)", "1-0:1.8.2(000500.000*kWh)",
+          "1-0:1.8.3(000400.000*kWh)", "1-0:1.8.4(000300.000*kWh)",
+          "1-0:2.8.0(000000.000*kWh)"], (1500000, 500000, 0, 0)),
+        (["1-0:1.8.0(002001.000*kWh)", "1-0:1.8.1(000800.000*kWh)", "1-0:1.8.2(000500.000*kWh)",
+          "1-0:1.8.3(000401.000*kWh)", "1-0:1.8.4(000300.000*kWh)",
+          "1-0:2.8.0(000000.000*kWh)"], (1501000, 500000, 0, 0)),
+    ]),
+]
+
+CHECKS = 0
+FAILURES = 0
+
+
+def check(label, what, expected, observed):
+    global CHECKS, FAILURES
+    CHECKS += 1
+    ok = expected == observed
+    if not ok:
+        FAILURES += 1
+    print("  %-4s  %-31s %-22s expected=%s observed=%s" % ("PASS" if ok else "FAIL", label, what, expected, observed))
+
+
+def crc16(data):
+    crc = 0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc
+
+
+def telegram(header, energy):
+    lines = ["/TST5DOMOTICZ-TEST", ""] + header + energy + ["1-0:1.7.0(00.500*kW)", "1-0:2.7.0(00.000*kW)", "!"]
+    data = "\r\n".join(lines).encode("ascii")
+    return data + b"%04X\r\n" % crc16(data)
+
+
+class Meter:
+    """A P1 LAN adapter: sends the current telegram to the connected client every second."""
+
+    def __init__(self, data):
+        self.data = data
+        self.running = True
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.server.settimeout(1)
+        self.port = self.server.getsockname()[1]
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        while self.running:
+            try:
+                client, _ = self.server.accept()
+            except OSError:
+                continue
+            with client:
+                try:
+                    while self.running:
+                        client.sendall(self.data)
+                        time.sleep(1)
+                except OSError:
+                    pass
+
+    def stop(self):
+        self.running = False
+        self.thread.join(5)
+        self.server.close()
+
+
+def add_p1_hardware(domo, name, port):
+    code, data = cmd(domo, "/json.htm?type=command&param=addhardware&htype=%d&name=%s&enabled=true&port=%d"
+                     "&address=127.0.0.1&username=&password=&extra=&datatimeout=0&Mode2=0&Mode3=1"
+                     % (HTYPE_P1_LAN, urllib.parse.quote(name), port))
+    if data.get("status") != "OK" or "idx" not in data:
+        raise RuntimeError("addhardware (P1 LAN) failed: %r" % data)
+    return int(data["idx"])
+
+
+def find_p1_device(domo, hw_idx):
+    code, data = cmd(domo, "/json.htm?type=command&param=getdevices&filter=all&used=all&displayhidden=1")
+    for dev in data.get("result") or []:
+        if dev.get("HardwareID") == hw_idx and dev.get("Type") == TYPE_P1_POWER and dev.get("SubType") == "Energy":
+            return int(dev["idx"])
+    return None
+
+
+def wait_for_counters(domo, hw_idx, expected, timeout=12):
+    """Return the device once it has the expected counters, or as it is after the timeout."""
+    deadline = time.time() + timeout
+    dev = None
+    while time.time() < deadline:
+        idx = find_p1_device(domo, hw_idx)
+        dev = get_device(domo, idx) if idx is not None else None
+        if dev and dev.get("Data", "").split(";")[:4] == [str(v) for v in expected]:
+            break
+        time.sleep(0.5)
+    return dev or {}
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if not args:
+        print(__doc__)
+        return 2
+    exe = args[0]
+    root = repo_root(exe) if os.path.exists(exe) else None
+    if not root:
+        print("domoticz executable or checkout not found: %s" % exe)
+        return 2
+    print("testing: %s" % os.path.abspath(exe))
+
+    try:
+        domo = start_domoticz(exe, root, None)
+    except EarlyExit as e:
+        print("could not start domoticz: %s" % e)
+        return 2
+
+    meters = []
+    with domo:
+        domo.cookie_header = login(domo)
+        if not domo.cookie_header:
+            print("could not create/log in as an admin user")
+            return 2
+
+        for label, header, readings in CASES:
+            meter = Meter(telegram(header, readings[0][0]))
+            meters.append((meter, add_p1_hardware(domo, label, meter.port)))
+
+        for step, name in enumerate(("first reading", "later reading")):
+            for (label, header, readings), (meter, hw_idx) in zip(CASES, meters):
+                meter.data = telegram(header, readings[step][0])
+            for (label, header, readings), (meter, hw_idx) in zip(CASES, meters):
+                expected = readings[step][1]
+                dev = wait_for_counters(domo, hw_idx, expected)
+                usage1, usage2, deliv1, deliv2 = expected
+                check(label, name + ", counters", ";".join(str(v) for v in expected),
+                      ";".join(dev.get("Data", "").split(";")[:4]))
+                check(label, name + ", usage", "%.3f" % ((usage1 + usage2) / 1000), dev.get("Counter"))
+                check(label, name + ", delivery", "%.3f" % ((deliv1 + deliv2) / 1000), dev.get("CounterDeliv"))
+
+        for meter, _ in meters:
+            meter.stop()
+
+    print("\n%d checks, %d failure(s)" % (CHECKS, FAILURES))
+    return 0 if FAILURES == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

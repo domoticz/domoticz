@@ -92,6 +92,7 @@ public:
 private:
 	void Init();
 	bool MatchLine();
+	void UpdateEnergyCounter(uint32_t& counter, unsigned long value);
 	void ParseP1Data(const uint8_t *pDataIn, int LenIn, bool disable_crc, int ratelimit);
 
 	bool CheckCRC();
@@ -112,6 +113,9 @@ private:
 	char l_buffer[128];
 	int l_bufferpos;
 	unsigned char l_exclmarkfound;
+
+	unsigned long m_total_usage;
+	unsigned long m_total_deliv;
 
 	unsigned long m_lastgasusage;
 	time_t m_lastSharedSendGas;
