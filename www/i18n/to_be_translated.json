@@ -53,5 +53,14 @@
 	"Connection lost during restore. Please wait and check the system.": "Connection lost during restore. Please wait and check the system.",
 	"Database restored successfully. The system will now reload.": "Database restored successfully. The system will now reload.",
 	"Server did not respond in time. Please check the system and reload the page.": "Server did not respond in time. Please check the system and reload the page.",
-	"The server is back, but the result of the restore is unknown. Please check the Domoticz log.": "The server is back, but the result of the restore is unknown. Please check the Domoticz log."
+	"The server is back, but the result of the restore is unknown. Please check the Domoticz log.": "The server is back, but the result of the restore is unknown. Please check the Domoticz log.",
+	"The server could not receive the database. Please check the free disk space and the Domoticz log.": "The server could not receive the database. Please check the free disk space and the Domoticz log.",
+	"Database Restore": "Database Restore",
+	"Select Database": "Select Database",
+	"or drag and drop a .db file here": "or drag and drop a .db file here",
+	"Upload & Restore": "Upload & Restore",
+	"Uploading database...": "Uploading database...",
+	"Restoring...": "Restoring...",
+	"Database uploaded. Restoring and restarting, please wait...": "Database uploaded. Restoring and restarting, please wait...",
+	"Please select a .db file.": "Please select a .db file."
 }
