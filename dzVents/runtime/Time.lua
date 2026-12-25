@@ -572,6 +572,7 @@ local function Time(sDate, isUTC, _testMS)
 				if
 				(
 					( self.month > fromMonth and self.month < toMonth ) or
+					( toMonth < fromMonth and ( self.month > fromMonth or self.month < toMonth ) ) or -- range over new year
 					( fromMonth == toMonth and self.month == fromMonth and self.day >= fromDay and self.day <= toDay ) or
 					( self.month == fromMonth and toMonth < fromMonth and self.day >= fromDay ) or
 					( self.month == fromMonth and toMonth > fromMonth and self.day >= fromDay ) or
