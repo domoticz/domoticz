@@ -311,7 +311,7 @@ Since you can define multiple on-triggers in your script, it is not always clear
 
 `triggerInfo` holds information about what triggered the script. The object has two attributes:
 
- 1. **type**: the type of the the event that triggered the execute function, either:
+ 1. **type**: the type of the event that triggered the execute function, either:
 		- domoticz.EVENT_TYPE_CUSTOM,<sup>3.0.0</sup>
 		- domoticz.EVENT_TYPE_DEVICE,
 		- domoticz.EVENT_TYPE_GROUP
@@ -767,7 +767,7 @@ The domoticz object holds all information about your Domoticz system. It has glo
  - **triggerHTTPResponse([httpResponse], [delay], [message])**: *Function*. Creates a callback by sending a logmessage. httpResponse defaults to scriptname, delay defaults to 0 (immediate), message defaults to httpResponse. Left in for backward compatibility only. You can use emitEvent / customEvents now.
  - **triggerIFTTT(makerName [,sValue1, sValue2, sValue3])**: *Function*. Have Domoticz 'call' an IFTTT maker event. makerName is required, 0-3 sValue's are optional. Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
  - **utils**: . A subset of handy utilities:
-		Note that these functions must be preceded by domoticz.utils. If you use more then a few declare something like local _u = domoticz.utils at the beginning of your script and use _u.functionName in the remainder. Example:
+		Note that these functions must be preceded by domoticz.utils. If you use more than a few declare something like local _u = domoticz.utils at the beginning of your script and use _u.functionName in the remainder. Example:
 
 	```{.lua}
 		_u = domoticz.utils
@@ -845,7 +845,7 @@ The domoticz object holds all information about your Domoticz system. It has glo
 	- **urlEncode(s, [strSub])**: *Function*. Simple url encoder for string so you can use them in `openURL()`. `strSub` is optional and defaults to + but you can also pass %20 if you like/need.
 	- **variableExists(parm)**: *Function*: returns name when entered with a valid variable ^3.0.12^ or variableID and return ID when entered with valid variableName or false when not a variable, variableID or variableName of an existing variable
 	- **leadingZeros(number, length)**: *Function*: Precede number with given zeros to given length.
-	- **variables(idx/name)**: *Function*. A function returning a variable by it's name or idx. See [Variable object API]
+	- **variables(idx/name)**: *Function*. A function returning a variable by its name or idx. See [Variable object API]
 (#Variable_object_API_.28user_variables.29) for the attributes. To iterate over all variables do: `domoticz.variables().forEach(..)`. See [Looping through the collections: iterators](#Looping_through_the_collections:_iterators). **Note that you cannot do `for i, j in pairs(domoticz.variables()) do .. end`**.
 
 ### Looping through the collections: iterators
@@ -1142,7 +1142,7 @@ Supports [command options](#Command_options_.28delay.2C_duration.2C_event_trigge
  - **pause()**: *Function*. Will pause the device if it was streaming. Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
  - **play()**: *Function*. If the device was off, it will turn on and start streaming. Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
  - **playFavorites([position])**: *Function*.	Will start the favorites playlist. `position` is optional (0 = default). Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
- - **playlistID**: *Nubmer*.
+ - **playlistID**: *Number*.
  - **setVolume(level)**: *Function*. Sets the volume (0 <= level <= 100). Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
  - **startPlaylist(name)**: *Function*. Will start the playlist by its `name`. Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
  - **stop()**: *Function*. Will stop the device (only effective if the device is streaming). Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
@@ -2112,7 +2112,7 @@ Of course, if you don't intend to use any of these statistical functions you can
 		local value, item = myVar.localMin()
 		print(' minimum was : ' .. value .. ': ' .. item.time.secondsAgo .. ' seconds ago' )
  - **localMax([smoothRange], default)**: Same as **localMin** but for the maximum value. [Supports data smoothing](#Data_smoothing) when providing a `smoothRange` value.
- - **smoothItem(itemIdx, [smoothRange])**: Returns a the value of `itemIdx` in the set but smoothed by averaging with its neighbors. The number of neighbors is set by `smoothRange`. See [Data smoothing](#Data_smoothing).
+ - **smoothItem(itemIdx, [smoothRange])**: Returns the value of `itemIdx` in the set but smoothed by averaging with its neighbors. The number of neighbors is set by `smoothRange`. See [Data smoothing](#Data_smoothing).
 
 #### Data smoothing
 
@@ -2379,7 +2379,7 @@ domoticz.openURL({
 Check google for more information about request headers. All you need to know here is that dzVents allow you to set these headers.
 
 #### response headers
-As said earlier, the response also contains a bunch of headers. You can inspect those headers with dzVents but ususally you don't have to. For starters, dzVents already checks the `Content-Type` header which usually states what kind of data format the response is. If it is `application/json` then it automatically converts the json data to a Lua table. Also, it checks the `Status` header to see if the request was successful. If so, then it sets the `ok` attribute on the response object. So normally you don't have to inspect the headers. However, sometimes the web service puts a session token in the response header that you have to use in follow-up requests.
+As said earlier, the response also contains a bunch of headers. You can inspect those headers with dzVents but usually you don't have to. For starters, dzVents already checks the `Content-Type` header which usually states what kind of data format the response is. If it is `application/json` then it automatically converts the json data to a Lua table. Also, it checks the `Status` header to see if the request was successful. If so, then it sets the `ok` attribute on the response object. So normally you don't have to inspect the headers. However, sometimes the web service puts a session token in the response header that you have to use in follow-up requests.
 
 So here an example where we have to log in before we can fetch data. It uses two requests: the first performs the log-in and the second grabs the session token from the login response data and uses that token in the second request to get the data we need. In this example we do this every hour.
 
@@ -2535,7 +2535,7 @@ return
  **domoticz.executeShellCommand(options)**: *options*	is a Lua table:
 
  - **command**: *String*.
- - **callback**: *String*. Optional. A custom string that will be used by dzVents to find a the callback handler script.
+ - **callback**: *String*. Optional. A custom string that will be used by dzVents to find the callback handler script.
  - **timeout**: *Integer*. Optional. Max execution time in seconds. defaults to 10 seconds. A value of 0 disables the timeout.
 
 Supports [command options](#Command_options_.28delay.2C_duration.2C_event_triggering.29).
@@ -2618,8 +2618,8 @@ If your script is still not triggered, you can try to create a classic Lua event
 
 ### Debugging your script
 A simple way to inspect a device in your script is to dump it to the log: `myDevice.dump()`. This will dump everything known to dzVents of the device so you can inspect what its state is. If you only need to see a subset you can use dumpSelection('attributes'), dumpSelection('functions') or dumpSelection('tables')
-Use print statements or domoticz.log() statements in your script at cricital locations to see if the Lua interpreter reaches that line.
-Don't try to print a device object though; use the `myDevice.dump()` method for that. It wil log all attributes of the device in the Domoticz log.
+Use print statements or domoticz.log() statements in your script at critical locations to see if the Lua interpreter reaches that line.
+Don't try to print a device object though; use the `myDevice.dump()` method for that. It will log all attributes of the device in the Domoticz log.
 
 If you place a print statement all the way at the top of your script file it will be printed every time dzVents loads your script (that is done at the beginning of each event cycle). Sometimes that is handy to see if your script gets loaded in the first place. If you don't see your print statement in the log, then likely dzVents didn't load it and it will not work.
 
