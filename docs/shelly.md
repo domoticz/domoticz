@@ -19,7 +19,7 @@ The mapping follows the Shelly component type (Gen2+) or block type (Gen1), not 
 |------|------|-------|
 | Relays, switches | relay blocks | `switch:n` |
 | Dimmers, lights | `lights[]` white mode | `light:n` |
-| Colour (RGB, RGBW, bulbs) | `lights[]` color mode, RGBW2, Bulb | `rgb:n`, `rgbw:n` |
+| Colour (RGB, RGBW, bulbs) | `lights[]` color mode, RGBW2, Bulb | `rgb:n`, `rgbw:n`, `rgbcct:n` |
 | Covers, rollers | `rollers[]` | `cover:n` |
 | Energy meters | `meters[]`, `emeters[]` | `pm1`, `em1`/`em1data`, `em`/`emdata` (3 phase) |
 | Inputs | `inputs[]` | `input:n` |
@@ -77,7 +77,7 @@ Every Domoticz device made for a Shelly is identified by a **node key** (the low
 | 8 Frequency | custom sensor Hz | meters | no |
 | 9 Power factor | percentage sensor | meters | no |
 | 10 Temperature | temperature | the device temperature | no |
-| 11 Color | colour switch (RGB, RGBW) | `rgb:n`, `rgbw:n`, Gen1 colour lights and bulbs | yes |
+| 11 Color | colour switch (RGB, RGBW, RGBWW) | `rgb:n`, `rgbw:n`, `rgbcct:n`, Gen1 colour lights and bulbs | yes |
 | 12 Thermostat | setpoint plus temperature | `thermostat:n`, Gen1 thermostats | yes |
 | 13 Input | read-only contact, or a push button selector | `input:n`, inputs | no |
 | 14 Binary | read-only on/off sensor (door/window, motion, flood, smoke, vibration, gas, valve) | sensor components | no |
@@ -111,7 +111,7 @@ Because the MAC cannot be recovered from a DeviceID, a command for a device is r
 * **Sensors**: temperature and humidity become a temperature+humidity device (or a temperature or humidity device when only one is reported). The temperature of a switch, cover or light is never mapped; the one device temperature is named **Device temperature** when the node switches or meters something and **Temperature** for a pure sensor. Lux, gas ppm and tilt become sensor devices; door/window, motion, flood, smoke, vibration, gas alarm and valve state become read-only binary devices.
 * **Inputs and selectors**: an input with a state becomes a read-only contact (slots 0..7). An input configured as a push button (Gen1 momentary types, Gen2 `state` null) becomes a **selector** switch (slots 8..15) that shows the last press: single (10), double (20), triple (30) and long (40), with Off at 0. Gen2 sends presses as `NotifyEvent`; Gen1 reports an event and an event counter in its status, so a repeated press can be told from an old one. Inputs are read-only: writing to them sends nothing to the Shelly.
 * **Thermostats**: a thermostat device holding the setpoint and the temperature. Setting the setpoint sends it to the Shelly in degrees Celsius.
-* **Colour**: a colour switch. A brightness command only carries the brightness, so the colour comes from the last colour the light reported; a colour command is refused until the first status of the device has been received. A white channel of an RGBW controller in white mode is a dimmer, its colour channel a colour switch, so changing the mode moves between two device sets. When the mode of a Shelly changes, devices that are no longer used are left in place and logged so you can delete them.
+* **Colour**: a colour switch. A bulb with `rgbcct` (for example the Multicolor Bulb Gen3) is an RGBWW light: a colour, or white with a colour temperature of 2700 to 6500 K. A brightness command only carries the brightness, so the colour comes from the last colour the light reported; for `rgb:n`, `rgbw:n` and Gen1 lights a colour command is refused until the first status of the device has been received. A white channel of an RGBW controller in white mode is a dimmer, its colour channel a colour switch, so changing the mode moves between two device sets. When the mode of a Shelly changes, devices that are no longer used are left in place and logged so you can delete them.
 
 Default device names come from the names configured on the Shelly. Names are only used when a device is created; renaming in Domoticz is never overwritten.
 

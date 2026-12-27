@@ -131,6 +131,10 @@ inline bool ShellyIsValidChannel(const int channel)
 //   rgb, rgbw   on, off, toggle       none
 //   rgb, rgbw   set_color             red, green, blue: 0-255; white: 0-255 (rgbw);
 //                                     brightness: 0-100 optional
+//   rgbcct      on, off, toggle       none
+//   rgbcct      set_brightness        brightness: 0-100
+//   rgbcct      set_color             red, green, blue: 0-255, or else white light with kelvin optional;
+//                                     brightness: 0-100 optional
 //   cover       open, close, stop     none
 //   cover       set_position          position: 0-100 (100 is fully open)
 //   roller      open, close, stop     none (Gen1 name of cover; Gen2 translators treat it as cover)
@@ -156,6 +160,7 @@ namespace ShellyCmd
 	constexpr const char* COMPONENT_ROLLER = "roller";
 	constexpr const char* COMPONENT_RGB = "rgb";
 	constexpr const char* COMPONENT_RGBW = "rgbw";
+	constexpr const char* COMPONENT_RGBCCT = "rgbcct"; // either a color or white with a color temperature
 	constexpr const char* COMPONENT_THERMOSTAT = "thermostat";
 
 	// actions
@@ -178,4 +183,5 @@ namespace ShellyCmd
 	constexpr const char* PARAM_BLUE = "blue";             // 0-255
 	constexpr const char* PARAM_WHITE = "white";           // 0-255
 	constexpr const char* PARAM_TEMPERATURE = "temperature"; // degrees Celsius
+	constexpr const char* PARAM_KELVIN = "kelvin";         // color temperature
 } // namespace ShellyCmd

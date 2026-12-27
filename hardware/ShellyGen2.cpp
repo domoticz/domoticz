@@ -227,6 +227,67 @@ bool ShellyRpcTranslateCommand(const ShellyCommand& command, std::string& method
 			return false;
 		return true;
 	}
+	if (comp == C::COMPONENT_RGBCCT)
+	{
+		if (act == C::ACTION_ON || act == C::ACTION_OFF)
+		{
+			method = "RGBCCT.Set";
+			params["on"] = (act == C::ACTION_ON);
+		}
+		else if (act == C::ACTION_TOGGLE)
+			method = "RGBCCT.Toggle";
+		else if (act == C::ACTION_SET_BRIGHTNESS)
+		{
+			double brightness;
+			if (!GetNumber(command.params, C::PARAM_BRIGHTNESS, 0, 100, brightness))
+			{
+				error = InvalidParameter(C::PARAM_BRIGHTNESS);
+				return false;
+			}
+			method = "RGBCCT.Set";
+			const int level = static_cast<int>(brightness + 0.5);
+			params["on"] = level > 0;
+			if (level > 0)
+				params["brightness"] = level;
+		}
+		else if (act == C::ACTION_SET_COLOR)
+		{
+			if (HasParam(command.params, C::PARAM_RED))
+			{
+				if (!TranslateColor(command, false, params, error))
+					return false;
+				params["mode"] = "rgb";
+			}
+			else
+			{
+				params["on"] = true;
+				params["mode"] = "cct";
+				double value;
+				if (HasParam(command.params, C::PARAM_KELVIN))
+				{
+					if (!GetNumber(command.params, C::PARAM_KELVIN, SHELLY_RGBCCT_MIN_KELVIN, SHELLY_RGBCCT_MAX_KELVIN, value))
+					{
+						error = InvalidParameter(C::PARAM_KELVIN);
+						return false;
+					}
+					params["ct"] = static_cast<int>(value + 0.5);
+				}
+				if (HasParam(command.params, C::PARAM_BRIGHTNESS))
+				{
+					if (!GetNumber(command.params, C::PARAM_BRIGHTNESS, 0, 100, value))
+					{
+						error = InvalidParameter(C::PARAM_BRIGHTNESS);
+						return false;
+					}
+					params["brightness"] = static_cast<int>(value + 0.5);
+				}
+			}
+			method = "RGBCCT.Set";
+		}
+		else
+			return false;
+		return true;
+	}
 	if (IsCoverComponent(comp))
 	{
 		if (act == C::ACTION_OPEN)

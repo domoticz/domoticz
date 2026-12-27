@@ -69,7 +69,7 @@ enum class ShellyDeviceKind : uint8_t
 	                  // Gen2 temperature:0. Named "Device temperature" when the node switches, covers, lights or meters something, "Temperature"
 	                  // for a pure sensor. The temperature of one switch/cover/light/rgb component is never mapped, and a Gen1 node with
 	                  // thermostats[] gets none (the thermostat device has the temperature). A node with humidity gets a TempHum sensor instead.
-	Color = 11,      // ColorSwitch (rgb:n, rgbw:n, Gen1 lights[] in color mode, and a bulb in either mode); slot is the channel.
+	Color = 11,      // ColorSwitch (rgb:n, rgbw:n, rgbcct:n, Gen1 lights[] in color mode, and a bulb in either mode); slot is the channel.
 	                 // The kind per channel is stable: a white channel of an RGBW controller (SHRGBW2 in white mode) is a Dimmer, its
 	                 // color channel a Color, so a mode change moves between two device sets instead of changing one device's kind.
 	Thermostat = 12, // pTypeThermostat6 setpoint + temperature (thermostat:n, Gen1 thermostats[]); slot is the channel
@@ -100,6 +100,10 @@ enum class ShellySensorRole : uint8_t
 	ReturnedEnergy = 4
 };
 constexpr int SHELLY_MAX_RETURNED_CHANNEL = 11;
+
+// Color temperature range of a tunable color light (rgbcct:n) in Kelvin
+constexpr int SHELLY_RGBCCT_MIN_KELVIN = 2700;
+constexpr int SHELLY_RGBCCT_MAX_KELVIN = 6500;
 
 // Dimmer slots 0..7 are lights (channel = slot), slots 8..15 are cct components (channel = slot - 8, routed as "cct").
 constexpr int SHELLY_CCT_FIRST_SLOT = 8;
@@ -157,6 +161,8 @@ struct ShellyDeviceUpdate
 	int white = -1;
 	bool whiteMode = false; // Color: the light shows white, red/green/blue are not used
 	bool rgbw = false;      // Color: the light has a white channel. Decided from the component type (Gen2) or the model (Gen1), never from a status
+	bool tunable = false;   // Color: the light shows either a color or white with a color temperature (rgbcct:n)
+	int colorTemp = -1;     // Color, tunable: 0 (cold) .. 255 (warm), -1 when not reported
 
 	// Thermostat (setpoint, temperature) and Sensor TempHum (temperature, humidity); each may be missing
 	bool hasTemperature = false;
@@ -258,7 +264,7 @@ struct ShellyDeviceRoute
 {
 	uint32_t nodeKey = 0;
 	std::string component; // ShellyCmd::COMPONENT_SWITCH, COMPONENT_LIGHT, COMPONENT_COVER (the Gen1 client accepts COMPONENT_COVER for a roller),
-	                       // COMPONENT_RGB (the driver switches to COMPONENT_RGBW for a light with a white channel) or COMPONENT_THERMOSTAT
+	                       // COMPONENT_RGB (the driver switches to COMPONENT_RGBW or COMPONENT_RGBCCT, depending on the subtype) or COMPONENT_THERMOSTAT
 	int channel = 0;       // component index
 	ShellyDeviceKind kind = ShellyDeviceKind::Switch;
 };

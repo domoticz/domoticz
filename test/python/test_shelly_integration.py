@@ -65,6 +65,7 @@ NODES = [
     ("TGHT", "shelly_ht_gen1", None, "open"),
     ("TG1PM", "shelly_1pm_gen1", None, "open"),
     ("TRGBW", "rgbw2", None, "open"),
+    ("TCOLOR", "color_bulb_gen3", "0A1B2C0A0008", "open"),
     ("TPRO3EM", "pro_3em", "0A1B2C0A0003", "auth"),
     ("TG1PMAUTH", "shelly_1pm_gen1", "C45BBE0A0113", "auth"),
     ("TPRO3EMBAD", "pro_3em", "0A1B2C0A0006", "wrong"),
@@ -451,6 +452,96 @@ def test_gen1_rgbw2_is_a_color_light(env):
 
 
 # ---- commands -------------------------------------------------------------------------------------------------
+
+def color_bulb(env):
+    found = find(wait_devices(env, "TCOLOR"), Type=pTypeColorSwitch)
+    assert len(found) == 1, env.domo.node_devices(hw_of(env, "TCOLOR"), "TCOLOR")
+    return found[0]
+
+
+def rgbcct_call(env, command):
+    """Send a Domoticz command and return the parameters of the RGBCCT.Set it causes."""
+    mock = env.mocks["TCOLOR"]
+    before = len(mock.find_requests("RGBCCT.Set"))
+    res = env.domo.cmd(command)
+    assert res.get("status") == "OK", res
+    calls = wait_for(lambda: mock.find_requests("RGBCCT.Set")[before:])
+    assert calls, "no RGBCCT.Set reached the mock for %s" % command
+    return calls[-1]["params"]
+
+
+def set_color(env, idx, color, brightness):
+    return rgbcct_call(env, "type=command&param=setcolbrightnessvalue&idx=%d&color=%s&brightness=%d"
+                       % (idx, urllib.parse.quote(json.dumps(color)), brightness))
+
+
+def test_gen3_color_bulb_is_an_rgbww_light_with_a_meter(env):
+    dev = color_bulb(env)
+    assert dev["SubType"] == 4, dev  # sTypeColor_RGB_CW_WW
+    assert any(";" in d["sValue"] and d["Type"] != pTypeColorSwitch for d in env.domo.node_devices(hw_of(env, "TCOLOR"), "TCOLOR"))
+
+
+def test_gen3_color_bulb_color_commands(env):
+    idx = color_bulb(env)["idx"]
+    sent = set_color(env, idx, {"m": 3, "r": 0, "g": 0, "b": 255, "cw": 0, "ww": 0, "t": 0}, 40)
+    assert sent["mode"] == "rgb" and sent["rgb"] == [0, 0, 255] and sent["brightness"] == 40 and sent["on"] is True, sent
+    sent = set_color(env, idx, {"m": 2, "r": 0, "g": 0, "b": 0, "cw": 0, "ww": 255, "t": 255}, 70)
+    assert sent["mode"] == "cct" and sent["ct"] == 2700 and sent["brightness"] == 70 and "rgb" not in sent, sent
+    sent = set_color(env, idx, {"m": 2, "r": 0, "g": 0, "b": 0, "cw": 255, "ww": 0, "t": 0}, 70)
+    assert sent["ct"] == 6500, sent
+    sent = rgbcct_call(env, "type=command&param=switchlight&idx=%d&switchcmd=Set%%20Level&level=25" % idx)
+    assert sent["brightness"] == 25 and "mode" not in sent and "rgb" not in sent, sent
+    sent = rgbcct_call(env, "type=command&param=switchlight&idx=%d&switchcmd=Off" % idx)
+    assert sent["on"] is False, sent
+
+
+def test_gen3_color_bulb_white_only_custom_color_is_white_light(env):
+    idx = color_bulb(env)["idx"]
+    sent = set_color(env, idx, {"m": 4, "r": 0, "g": 0, "b": 0, "cw": 0, "ww": 255, "t": 0}, 80)
+    assert sent["mode"] == "cct" and sent["ct"] == 2700 and "rgb" not in sent, sent
+    sent = set_color(env, idx, {"m": 4, "r": 0, "g": 0, "b": 0, "cw": 255, "ww": 0, "t": 0}, 80)
+    assert sent["mode"] == "cct" and sent["ct"] == 6500, sent
+
+
+def test_gen3_color_bulb_temperature_does_not_change_between_color_and_white(env):
+    idx = color_bulb(env)["idx"]
+    # white at full, split over cold and warm, against a color with a stronger channel than either half
+    for cw, ww in ((255, 0), (128, 127), (0, 255)):
+        sent = set_color(env, idx, {"m": 4, "r": 153, "g": 100, "b": 100, "cw": cw, "ww": ww, "t": ww}, 60)
+        assert sent["mode"] == "cct", (cw, ww, sent)
+
+
+def test_gen3_color_bulb_takes_the_color_temperature_of_alexa(env):
+    idx = color_bulb(env)["idx"]
+    # Alexa: white mode with cw + ww = 255, on a scale from 2200 K to 6500 K
+    sent = set_color(env, idx, {"m": 1, "r": 0, "g": 0, "b": 0, "cw": 0, "ww": 255, "t": 0}, 60)
+    assert sent["mode"] == "cct" and sent["ct"] == 2700, sent
+    sent = set_color(env, idx, {"m": 1, "r": 0, "g": 0, "b": 0, "cw": 255, "ww": 0, "t": 0}, 60)
+    assert sent["ct"] == 6500, sent
+    sent = set_color(env, idx, {"m": 1, "r": 0, "g": 0, "b": 0, "cw": 255, "ww": 255, "t": 0}, 60)
+    assert sent["mode"] == "cct" and "ct" not in sent, sent
+
+
+def test_gen3_color_bulb_temperature_without_a_stored_brightness_switches_on(env):
+    idx = color_bulb(env)["idx"]
+    sent = set_color(env, idx, {"m": 3, "r": 255, "g": 0, "b": 0, "cw": 0, "ww": 0, "t": 0}, 0)  # stores brightness 0
+    assert sent["on"] is False, sent  # a brightness of 0 that is asked for still means off
+    sent = rgbcct_call(env, "type=command&param=setkelvinlevel&idx=%d&kelvin=50" % idx)
+    assert sent["on"] is True and sent["mode"] == "cct" and sent["brightness"] >= 1, sent
+
+
+def test_gen3_color_bulb_follows_the_device(env):
+    idx = color_bulb(env)["idx"]
+
+    def color():
+        res = env.domo.cmd("type=command&param=getdevices&rid=%d" % idx).get("result") or [{}]
+        return res[0].get("Color") and json.loads(res[0]["Color"])
+
+    env.mocks["TCOLOR"].push_status({"rgbcct:0": {"mode": "cct", "ct": 2700, "output": True, "brightness": 55}})
+    assert wait_for(lambda: (color() or {}).get("m") == 2 and color()["t"] == 255), color()
+    env.mocks["TCOLOR"].push_status({"rgbcct:0": {"mode": "rgb", "rgb": [10, 200, 30], "output": True}})
+    assert wait_for(lambda: (color() or {}).get("m") == 3 and color()["g"] == 200), color()
+
 
 def test_gen2_switch_command_reaches_the_device(env):
     devices = wait_devices(env, "TWD")

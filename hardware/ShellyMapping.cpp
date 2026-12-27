@@ -472,6 +472,33 @@ namespace
 			update->level = ClampPercent(brightness);
 	}
 
+	// rgbcct:n. In "cct" mode the light is white with a color temperature, in "rgb" mode it shows the color.
+	void MapGen2RgbCct(Builder& builder, const Json::Value& component, const int id)
+	{
+		bool output = false;
+		if (!GetBool(component, "output", output))
+			return;
+		ShellyDeviceUpdate* update = builder.Add(ShellyDeviceKind::Color, "rgbcct", id, 0, id, builder.Label("rgbcct", id), std::string());
+		if (!update)
+			return;
+		update->on = output;
+		update->tunable = true;
+		update->whiteMode = (GetString(component, "mode") == "cct");
+		const Json::Value& rgb = Member(component, "rgb");
+		if (!update->whiteMode && rgb.isArray() && rgb.size() == 3 && rgb[0].isNumeric() && rgb[1].isNumeric() && rgb[2].isNumeric())
+		{
+			update->red = ClampByte(rgb[0].asDouble());
+			update->green = ClampByte(rgb[1].asDouble());
+			update->blue = ClampByte(rgb[2].asDouble());
+		}
+		double kelvin = 0.0;
+		if (GetNumber(component, "ct", kelvin) && kelvin > 0)
+			update->colorTemp = ClampByte((SHELLY_RGBCCT_MAX_KELVIN - kelvin) * 255.0 / (SHELLY_RGBCCT_MAX_KELVIN - SHELLY_RGBCCT_MIN_KELVIN));
+		double brightness;
+		if (GetNumber(component, "brightness", brightness))
+			update->level = ClampPercent(brightness);
+	}
+
 	// input:n. An input with a state is a contact, one whose state is null is a momentary button (it only has events).
 	// Inputs without a "state" member (analog, counter) are not mapped.
 	void MapGen2Input(Builder& builder, const Json::Value& component, const int id)
@@ -581,7 +608,7 @@ namespace
 	void MapGen2(Builder& builder, const Json::Value& status)
 	{
 		static const std::set<std::string> handled = { "switch", "cover", "light", "cct", "pm1", "em1", "em", "em1data", "emdata", "devicepower", "temperature", "humidity", "illuminance",
-							       "rgb", "rgbw", "input", "thermostat", "smoke", "flood", "motion", "valve", "presence", "presencezone",
+							       "rgb", "rgbw", "rgbcct", "input", "thermostat", "smoke", "flood", "motion", "valve", "presence", "presencezone",
 							       // not devices: scripts, schedules and the virtual and BTHome building blocks
 							       "script", "bthomedevice", "bthomesensor", "boolean", "number", "text", "enum", "button", "group", "knx", "zigbee" };
 
@@ -605,7 +632,7 @@ namespace
 			if (!SplitComponent(key, type, id))
 			{
 				// A component above the channel range would share a unit with a lower one: it is reported, not mapped.
-				static const std::set<std::string> channelled = { "switch", "cover", "light", "cct", "pm1", "em1", "em", "rgb", "rgbw", "input", "thermostat" };
+				static const std::set<std::string> channelled = { "switch", "cover", "light", "cct", "pm1", "em1", "em", "rgb", "rgbw", "rgbcct", "input", "thermostat" };
 				if (ParseComponentKey(key, type, id) && channelled.find(type) != channelled.end())
 					builder.result.unmapped.push_back(type + " (channel above " + std::to_string(SHELLY_MAX_CHANNEL) + ")");
 				continue;
@@ -614,12 +641,12 @@ namespace
 			if (!component.isObject())
 				continue;
 
-			if (type == "switch" || type == "cover" || type == "light" || type == "cct" || type == "rgb" || type == "rgbw" || type == "pm1" || type == "em1" || type == "em")
+			if (type == "switch" || type == "cover" || type == "light" || type == "cct" || type == "rgb" || type == "rgbw" || type == "rgbcct" || type == "pm1" || type == "em1" || type == "em")
 				builder.NoteSwitching();
 
 			// Lights, cct and rgb(w) on Gen3/Gen4 report their own temperature; use it as the device temperature only
 			// when the node has no dedicated temperature:0 (so Gen2 relays that hide their switch temperature are unchanged).
-			if (!hasStandaloneTemp && (type == "light" || type == "cct" || type == "rgb" || type == "rgbw"))
+			if (!hasStandaloneTemp && (type == "light" || type == "cct" || type == "rgb" || type == "rgbw" || type == "rgbcct"))
 			{
 				double celsius;
 				if (GetNumber(Member(component, "temperature"), "tC", celsius))
@@ -670,6 +697,11 @@ namespace
 			else if (type == "rgb" || type == "rgbw")
 			{
 				MapGen2Color(builder, component, id, type == "rgbw");
+				AddMeter(builder, type, id, 0, id, builder.Label(type, id), ReadGen2Meter(component), true);
+			}
+			else if (type == "rgbcct")
+			{
+				MapGen2RgbCct(builder, component, id);
 				AddMeter(builder, type, id, 0, id, builder.Label(type, id), ReadGen2Meter(component), true);
 			}
 			else if (type == "input")
@@ -1230,7 +1262,7 @@ std::string ShellyComponentLabel(const ShellyNodeConfig& config, const std::stri
 		kind = "Light";
 	else if (type == "cover")
 		kind = "Cover";
-	else if (type == "rgb" || type == "rgbw")
+	else if (type == "rgb" || type == "rgbw" || type == "rgbcct")
 		kind = "Light";
 	else if (type == "thermostat")
 		kind = "Thermostat";

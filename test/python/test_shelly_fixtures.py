@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from mini_shelly_server import FIXTURE_DIR, MiniShellyServer, fixture_names, load_fixture  # noqa: E402
 
-REQUIRED_GEN2 = ["2pm_gen3_cover", "pro_3em", "duo_bulb_gen3", "wall_display_xl", "presence_gen4"]
+REQUIRED_GEN2 = ["2pm_gen3_cover", "pro_3em", "duo_bulb_gen3", "color_bulb_gen3", "wall_display_xl", "presence_gen4"]
 REQUIRED_GEN1 = ["shelly_em_gen1", "shelly_ht_gen1", "shelly_1pm_gen1", "rgbw2"]
 MAC_RE = re.compile(r"^[0-9A-F]{12}$")
 

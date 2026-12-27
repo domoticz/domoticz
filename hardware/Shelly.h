@@ -28,6 +28,7 @@ struct ShellyColorMemo
 	int blue = 0;
 	int white = -1;
 	bool whiteMode = false;
+	int colorTemp = -1;
 	int level = -1;
 	bool on = false;
 	time_t time = 0;

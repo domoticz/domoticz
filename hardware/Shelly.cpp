@@ -1446,6 +1446,7 @@ void CShelly::ApplyColor(const ShellyNode& node, const ShellyNodeUpdate& update,
 	memo.blue = device.blue;
 	memo.white = device.white;
 	memo.whiteMode = device.whiteMode;
+	memo.colorTemp = device.colorTemp;
 	memo.level = device.level;
 	memo.on = device.on;
 	memo.time = now;
@@ -1454,7 +1455,7 @@ void CShelly::ApplyColor(const ShellyNode& node, const ShellyNodeUpdate& update,
 		ShellyColorMemo& old = m_colorMemo[node.id + "/" + std::to_string(device.unit)];
 		// Only a change, or a repeat after a while, is passed on: every poll would rewrite the stored color otherwise.
 		const bool same = old.known && old.red == memo.red && old.green == memo.green && old.blue == memo.blue && old.white == memo.white && old.whiteMode == memo.whiteMode
-				  && old.level == memo.level && old.on == memo.on;
+				  && old.level == memo.level && old.on == memo.on && old.colorTemp == memo.colorTemp;
 		if (same && (now - old.time) < METER_REPEAT_SECONDS)
 			return;
 		old = memo;
@@ -1462,12 +1463,13 @@ void CShelly::ApplyColor(const ShellyNode& node, const ShellyNodeUpdate& update,
 
 	// An unknown brightness is full for a light that is on, and 0 for one that is off.
 	const int level = (device.level >= 0) ? device.level : (device.on ? 100 : 0);
-	const bool hasColor = device.whiteMode || device.red != 0 || device.green != 0 || device.blue != 0 || device.white > 0;
+	// A tunable light in white mode without a reported color temperature only tells its brightness
+	const bool hasColor = (device.whiteMode && (!device.tunable || device.colorTemp >= 0)) || device.red != 0 || device.green != 0 || device.blue != 0 || device.white > 0;
 
 	_tColorSwitch cmd;
 	cmd.id = key;
 	// Decided by the mapping from the component type or model, so the subtype of a device cannot flip between statuses.
-	cmd.subtype = device.rgbw ? sTypeColor_RGB_W_Z : sTypeColor_RGB;
+	cmd.subtype = device.tunable ? sTypeColor_RGB_CW_WW : device.rgbw ? sTypeColor_RGB_W_Z : sTypeColor_RGB;
 	cmd.dunit = device.unit;
 	cmd.value = static_cast<uint32_t>(level);
 	if (!device.on)
@@ -1477,11 +1479,13 @@ void CShelly::ApplyColor(const ShellyNode& node, const ShellyNodeUpdate& update,
 	else
 	{
 		cmd.command = Color_SetColor;
-		if (device.whiteMode)
+		if (device.whiteMode && device.tunable)
+			cmd.color = _tColor(static_cast<uint8_t>(device.colorTemp), ColorModeTemp);
+		else if (device.whiteMode)
 			cmd.color.mode = ColorModeWhite;
 		else
 		{
-			cmd.color.mode = ColorModeCustom;
+			cmd.color.mode = device.tunable ? ColorModeRGB : ColorModeCustom;
 			cmd.color.r = static_cast<uint8_t>(device.red);
 			cmd.color.g = static_cast<uint8_t>(device.green);
 			cmd.color.b = static_cast<uint8_t>(device.blue);
@@ -1882,6 +1886,8 @@ namespace
 		bool hasColor = false; // false: keep the current color
 		bool whiteMode = false;
 		int kelvin = -1;       // white mode: color temperature asked for (-1 none)
+		int colorTemp = -1;    // the same as set in Domoticz, 0 (cold) .. 255 (warm)
+		int whiteLevel = 0;    // custom color: how much white is asked for, cold and warm together
 		int red = 0;
 		int green = 0;
 		int blue = 0;
@@ -1963,7 +1969,7 @@ namespace
 			if (length < sizeof(_tColorSwitch))
 				return false;
 			const _tColorSwitch* cmd = reinterpret_cast<const _tColorSwitch*>(pdata);
-			if (cmd->subtype != sTypeColor_RGB && cmd->subtype != sTypeColor_RGB_W && cmd->subtype != sTypeColor_RGB_W_Z)
+			if (cmd->subtype != sTypeColor_RGB && cmd->subtype != sTypeColor_RGB_W && cmd->subtype != sTypeColor_RGB_W_Z && cmd->subtype != sTypeColor_RGB_CW_WW)
 				return false;
 			out.id = cmd->id;
 			out.unit = cmd->dunit;
@@ -2002,18 +2008,32 @@ namespace
 							out.green = cmd->color.g;
 							out.blue = cmd->color.b;
 							out.white = std::max(cmd->color.cw, cmd->color.ww); // a single white channel: the web UI sets both
+							// the web UI splits the white level over cold and warm by the color temperature
+							out.whiteLevel = std::min(255, cmd->color.cw + cmd->color.ww);
+							if (cmd->color.cw + cmd->color.ww > 0)
+								out.colorTemp = static_cast<int>(std::lround(255.0 * cmd->color.ww / (cmd->color.cw + cmd->color.ww)));
 							return true;
 						case ColorModeWhite:
 							out.hasColor = true;
 							out.whiteMode = true;
+							// Alexa sends a color temperature this way, as a cold/warm mix from 2200 K to 6500 K. A plain
+							// white command has both at full.
+							if (cmd->color.cw + cmd->color.ww == 255)
+							{
+								const double kelvin = 2200.0 + cmd->color.cw * 4300.0 / 255.0;
+								out.kelvin = static_cast<int>(std::lround(kelvin)); // for a Gen1 bulb, which clamps it
+								out.colorTemp = static_cast<int>(std::lround(std::min(255.0, (6500.0 - kelvin) * 255.0 / 3800.0)));
+							}
 							return true;
 						case ColorModeTemp:
 							// An RGBW light has no color temperature: white. A bulb takes it (0 is cold, 255 warm; 6500 K to 3000 K).
 							// The scale is linear in Kelvin, unlike the mired based interpolation of the Hue and Matter drivers: the
-							// middle of the slider is 4750 K here (about 4100 K when interpolated in mired). Shelly bulbs only accept 3000..6500 K.
+							// middle of the slider is 4750 K here (about 4100 K when interpolated in mired). Gen1 bulbs only accept 3000..6500 K, an
+							// rgbcct light has its own range (see BuildTunableColorCommand).
 							out.hasColor = true;
 							out.whiteMode = true;
 							out.kelvin = 6500 - static_cast<int>(std::lround(cmd->color.t * 3500.0 / 255.0));
+							out.colorTemp = cmd->color.t;
 							return true;
 						default:
 							return true; // brightness only
@@ -2038,6 +2058,50 @@ namespace
 			return true;
 		}
 		return false;
+	}
+
+	// The command of a tunable color light (rgbcct): a brightness keeps the mode of the light, so no color is needed for it.
+	bool BuildTunableColorCommand(const ShellyDecodedCommand& decoded, ShellyCommand& command)
+	{
+		command.component = ShellyCmd::COMPONENT_RGBCCT;
+		if (decoded.op == ShellyOp::On)
+		{
+			command.action = ShellyCmd::ACTION_ON;
+			return true;
+		}
+		if (decoded.op == ShellyOp::Off || ((decoded.op == ShellyOp::SetLevel || decoded.op == ShellyOp::SetColor) && decoded.percent == 0))
+		{
+			command.action = ShellyCmd::ACTION_OFF;
+			return true;
+		}
+		if (decoded.op == ShellyOp::SetLevel || (decoded.op == ShellyOp::SetColor && !decoded.hasColor && !decoded.whiteMode && decoded.percent > 0))
+		{
+			command.action = ShellyCmd::ACTION_SET_BRIGHTNESS;
+			command.params[ShellyCmd::PARAM_BRIGHTNESS] = std::min(100, decoded.percent);
+			return true;
+		}
+		if (decoded.op != ShellyOp::SetColor || (!decoded.hasColor && !decoded.whiteMode))
+			return false;
+
+		command.action = ShellyCmd::ACTION_SET_COLOR;
+		command.params = Json::Value(Json::objectValue);
+		// The bulb cannot mix color and white: a custom color with more white than color in it is white light
+		if (decoded.whiteMode || decoded.whiteLevel > std::max({ decoded.red, decoded.green, decoded.blue }))
+		{
+			// without a color temperature the light keeps the one it has
+			if (decoded.colorTemp >= 0)
+				command.params[ShellyCmd::PARAM_KELVIN]
+					= SHELLY_RGBCCT_MAX_KELVIN - static_cast<int>(std::lround(decoded.colorTemp * (SHELLY_RGBCCT_MAX_KELVIN - SHELLY_RGBCCT_MIN_KELVIN) / 255.0));
+		}
+		else
+		{
+			command.params[ShellyCmd::PARAM_RED] = std::min(255, std::max(0, decoded.red));
+			command.params[ShellyCmd::PARAM_GREEN] = std::min(255, std::max(0, decoded.green));
+			command.params[ShellyCmd::PARAM_BLUE] = std::min(255, std::max(0, decoded.blue));
+		}
+		if (decoded.percent > 0)
+			command.params[ShellyCmd::PARAM_BRIGHTNESS] = std::min(100, decoded.percent);
+		return true;
 	}
 
 	// The brightness/color command of a color light. `memo` is what the light last reported: a brightness command carries no color.
@@ -2129,6 +2193,8 @@ namespace
 			case ShellyDeviceKind::Color:
 				if (decoded.packet != ShellyPacket::ColorSwitch)
 					return false;
+				if (decoded.subtype == sTypeColor_RGB_CW_WW)
+					return BuildTunableColorCommand(decoded, command);
 				return BuildColorCommand(decoded, memo, decoded.subtype != sTypeColor_RGB, bulbWhite, command);
 			case ShellyDeviceKind::Thermostat:
 				if (decoded.packet != ShellyPacket::Thermostat || decoded.op != ShellyOp::SetTemperature)

@@ -12015,6 +12015,17 @@ MainWorker::eSwitchLightReturnCode MainWorker::SwitchLightInt(const std::vector<
 			}
 		}
 
+		// A color alone would switch off a Shelly light without a stored brightness: use the one it reported, else full
+		// "On" with a color is turned into a "Set Color" further on
+		if ((pHardware->HwdType == HTYPE_Shelly) && (level == 0) && ((switchcmd == "Set Color") || ((switchcmd == "On") && (color.mode != ColorModeNone))))
+		{
+			const auto reported = m_sql.safe_query(
+				"SELECT sValue FROM DeviceStatus WHERE (HardwareID=%d AND DeviceID='%q' AND Unit=%d AND Type=%d AND SubType=%d)", HardwareID, sd[1].c_str(), Unit, int(dType), int(dSubType));
+			level = reported.empty() ? 0 : atoi(reported[0][0].c_str());
+			if (level <= 0)
+				level = 100;
+		}
+
 		//level here is from 0-100, convert it to device range
 		if ((maxDimLevel != 0) && (switchtype != STYPE_Selector))
 		{

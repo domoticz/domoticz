@@ -363,7 +363,7 @@ class MiniShellyServer:
         """The status key of a component, e.g. light:0 (also cct:0 / rgb:0 for a light method)."""
         wanted = [prefix.lower() + ":%d" % cid]
         if prefix.lower() == "light":
-            wanted += ["cct:%d" % cid, "rgb:%d" % cid, "rgbw:%d" % cid]
+            wanted += ["cct:%d" % cid, "rgb:%d" % cid, "rgbw:%d" % cid, "rgbcct:%d" % cid]
         for key in wanted:
             if key in self.status:
                 return key
@@ -386,7 +386,7 @@ class MiniShellyServer:
 
             comp, _, action = method.partition(".")
             cid = params.get("id", 0)
-            if comp in ("Switch", "Light", "RGB", "RGBW", "CCT") and action in ("Set", "Toggle"):
+            if comp in ("Switch", "Light", "RGB", "RGBW", "CCT", "RGBCCT") and action in ("Set", "Toggle"):
                 key = self._component(comp, cid)
                 state = self.status.setdefault(key, {})
                 was_on = state.get("output", False)
@@ -394,7 +394,7 @@ class MiniShellyServer:
                 if action == "Toggle":
                     delta["output"] = not state.get("output", False)
                 else:
-                    for src, dst in (("on", "output"), ("brightness", "brightness"), ("rgb", "rgb"), ("white", "white"), ("ct", "ct")):
+                    for src, dst in (("on", "output"), ("brightness", "brightness"), ("rgb", "rgb"), ("white", "white"), ("ct", "ct"), ("mode", "mode")):
                         if src in params:
                             delta[dst] = params[src]
                 state.update(delta)
