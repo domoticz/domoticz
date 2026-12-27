@@ -44,7 +44,7 @@ function makeSVGnode(tag, attrs, text, title) {
         else if ((k === 'ontouchstart' || k === 'ontouchend') && attrs[k]) {
             // Use addEventListener instead of inline attribute so we can mark as passive.
             // Neither handler calls preventDefault(), so passive:true is safe.
-            el.addEventListener(k.slice(2), new Function(attrs[k]), { passive: true });
+            el.addEventListener(k.slice(2), new Function('event', attrs[k]), { passive: true });
         } else el.setAttribute(k, attrs[k]);
     if ((typeof text != 'undefined') && (text.length != 0)) {
         el.appendChild(document.createTextNode(text));
@@ -149,6 +149,31 @@ function makeSVGglyph(attrs, faClass, title) {
     return fo;
 }
 
+// Texts are measured in a plan that is displayed: in a still hidden one every width is 0.
+function getMeasureSVGnode() {
+    var svgs = $(".imageparent > svg");
+    for (var i = 0; i < svgs.length; i++) {
+        if (svgs[i].style.display != 'none') return svgs[i];
+    }
+    return getSVGnode();
+}
+
+// Measuring forces a layout of the whole page, and most redraws show the same text again.
+var svgTextWidths = new Map();
+function measureSVGtext(elText, elSpan) {
+    var key = ['font-size', 'font-weight', 'class', 'style'].map(function (a) { return elText.getAttribute(a); })
+        .concat(elSpan.textContent).join('\u0001');
+    var width = svgTextWidths.get(key);
+    if (width !== undefined) return width;
+    width = elSpan.getComputedTextLength();
+    // not while a web font is still on its way, the width would be that of the fallback font
+    if ((width > 0) && (!document.fonts || (document.fonts.status != 'loading'))) {
+        if (svgTextWidths.size > 5000) svgTextWidths.clear();
+        svgTextWidths.set(key, width);
+    }
+    return width;
+}
+
 function makeSVGmultiline(attrs, text, title, maxX, minY, incY, separator) {
     // no wrap parameters
     if ((typeof maxX == 'undefined') || (typeof minY == 'undefined') || (typeof incY == 'undefined')) {
@@ -160,11 +185,11 @@ function makeSVGmultiline(attrs, text, title, maxX, minY, incY, separator) {
     }
 
     var elText = makeSVGnode('text', attrs, '', title);
-    var svg = getSVGnode();
+    var svg = getMeasureSVGnode();
     svg.appendChild(elText);
     var elSpan = makeSVGnode('tspan', {}, text);
     elText.appendChild(elSpan);
-    if (elSpan.getComputedTextLength() <= maxX) {
+    if (measureSVGtext(elText, elSpan) <= maxX) {
         svg.removeChild(svg.childNodes[svg.childNodes.length - 1]);
         return elText;
     }
@@ -194,7 +219,7 @@ function makeSVGmultiline(attrs, text, title, maxX, minY, incY, separator) {
             len = elSpan.firstChild.data.length;
             elSpan.firstChild.data += phrase[i];
 
-            if (elSpan.getComputedTextLength() > maxX) {
+            if (measureSVGtext(elText, elSpan) > maxX) {
                 elSpan.firstChild.data = elSpan.firstChild.data.slice(0, len).trim();    // Remove added word
                 elSpan = makeSVGnode('tspan', {}, text);
                 elText.appendChild(elSpan);
@@ -212,12 +237,12 @@ function SVGTextLength(attrs, text) {
     var iLength = 0;
     // no text to test
     if ((typeof text != 'undefined') && (text.length > 0)) {
-        var svg = getSVGnode();
+        var svg = getMeasureSVGnode();
         var elText = makeSVGnode('text', attrs, '', '');
         svg.appendChild(elText);
         var elSpan = makeSVGnode('tspan', {}, text);
         elText.appendChild(elSpan);
-        iLength = elSpan.getComputedTextLength();
+        iLength = measureSVGtext(elText, elSpan);
         svg.removeChild(svg.lastChild);
     }
 
@@ -228,10 +253,10 @@ function getMaxSpanWidth(elText) {
     var iLength = 0;
     var iMaxSpan = 0;
 
-    var svg = getSVGnode();
+    var svg = getMeasureSVGnode();
     svg.appendChild(elText);
     for (var i = 0; i < elText.childNodes.length; i++) {
-        iLength = elText.childNodes[i].getComputedTextLength();
+        iLength = measureSVGtext(elText, elText.childNodes[i]);
         iMaxSpan = (iLength > iMaxSpan) ? iLength : iMaxSpan;
     }
     svg.removeChild(svg.lastChild);
@@ -753,7 +778,8 @@ function Device(item) {
                     onmouseover: (this.moveable == true) ? '' : "Device.popup('" + this.uniquename + "');",
                     onmouseout: (this.moveable == true) ? '' : "Device.popupCancelDelay();",
                     onclick: ((this.moveable == true)||(this.onClick=='')) ? '' : "Device.popupCancelDelay(); " + (this.controlable ? '' : '$("body").trigger("pageexit"); ') + this.onClick,
-                    ontouchstart: (this.moveable == true) ? '' : "Device.ignoreClick=true; Device.popup('" + this.uniquename + "');",
+                    // one finger only: a second one is a zoom, and calling popup() again would show it at once
+                    ontouchstart: (this.moveable == true) ? '' : "if (event.touches.length == 1) { Device.ignoreClick=true; Device.popup('" + this.uniquename + "'); }",
                     ontouchend: (this.moveable == true) ? '' : "Device.popupCancelDelay();",
                     style: (this.moveable == true) ? 'cursor:move;' : 'cursor:hand; -webkit-user-select: none;'
                 }, this.name);
@@ -2183,7 +2209,8 @@ function SetPoint(item) {
 		this.status = '';
         this.imagetext = "Set Value";
         this.controlable = true;
-        this.onClick = 'ShowSetpointPopup(' + event + ', ' + this.index + ', ' + this.protected + ' , "' + this.data + '", false, ' + item.step + ', ' + item.min + ', ' + item.max + ');';
+        // 'event' is part of the text, so the handler receives the click itself
+        this.onClick = 'ShowSetpointPopup(event, ' + this.index + ', ' + this.protected + ' , "' + this.data + '", false, ' + item.step + ', ' + item.min + ', ' + item.max + ');';
     }
 }
 SetPoint.inheritsFrom(TemperatureSensor);
@@ -2332,12 +2359,14 @@ function Selector(item) {
         //this.status = '';
 	this.status = this.levelName;
         this.smallStatus = this.status;
+        // Level 0 is the off level, whatever name it was given
+        var isOffLevel = (parseInt(this.levelInt, 10) === 0);
         if (item.CustomImage !== 0) {
-            this.image = (this.levelName === "Off") ? "images/" + item.Image + "48_Off.png" : "images/" + item.Image + "48_On.png";
+            this.image = isOffLevel ? "images/" + item.Image + "48_Off.png" : "images/" + item.Image + "48_On.png";
         } else {
-            this.image = (this.levelName === "Off") ? "images/" + item.TypeImg + "48_Off.png" : "images/" + item.TypeImg + "48_On.png";
+            this.image = isOffLevel ? "images/" + item.TypeImg + "48_Off.png" : "images/" + item.TypeImg + "48_On.png";
         }
-        this.iconActive = (this.levelName !== "Off");
+        this.iconActive = !isOffLevel;
         if ((this.levelName === "Off") || (this.levelOffHidden === true)) {
             this.ignoreClick = true;
             this.onClick = 'DoNothing';

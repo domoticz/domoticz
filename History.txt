@@ -52,6 +52,7 @@ Version 2026.xxxx
 - Fixed: Dashboard Dynamic, the Favorites widget shows every favorite category (temperature, weather, utility and scenes) when the category tabs are turned off, instead of only the switches (#7219)
 - Fixed: Dashboard Dynamic, the Website Embed widget shows the 'Script execution enabled' warning only while editing, and sends the Domoticz origin as referrer so sites like YouTube can be embedded (#7038)
 - Fixed: Database, restoring a backup now checks that the file is a valid Domoticz database before replacing the current one
+- Fixed: Floorplan, the setpoint popup could stop opening or end up outside the window, a plan could stay empty, the page froze on opening and redraws, a two finger zoom could change the plan or open a device popup, a selector switch on level 0 with another name than 'Off' showed the On icon, and the plan preview pushed the dots away from the mouse (#7266)
 - Fixed: Dynamic price, a Managed Counter (like the Enever Daily Electricity Price) selected as Electricity Price Device set the gas price instead, so electricity costs stayed 0 (#7188)
 - Fixed: dzVents, a date rule range that crosses New Year (like 'on 15/11-10/2') now also matches the months in between (#7265)
 - Fixed: dzVents, an integer sValue3 in an IFTTT trigger overwrote sValue2

@@ -2254,6 +2254,32 @@ function ShowSetpointPopupInt(mouseX, mouseY, idx, currentvalue, ismobile, step,
 	}
 	$('#setpoint_popup').i18n();
 	$("#setpoint_popup").show();
+	if (bIsMobile == false) {
+		FitPopupInView($("#setpoint_popup"), mouseX, mouseY);
+	}
+}
+
+// Keeps a popup opened next to a click inside the visible part of the page: left of
+// the click when there is no room on the right, and moved up at the bottom.
+function FitPopupInView(popup, mouseX, mouseY) {
+	var view = window.visualViewport;
+	var viewLeft = view ? view.pageLeft : window.pageXOffset;
+	var viewTop = view ? view.pageTop : window.pageYOffset;
+	var viewWidth = view ? view.width : document.documentElement.clientWidth;
+	var viewHeight = view ? view.height : document.documentElement.clientHeight;
+
+	// measured at the left of the view, near the right edge it would wrap and seem narrower
+	popup.css("left", viewLeft);
+	var width = popup.outerWidth();
+	var height = popup.outerHeight();
+
+	var left = mouseX + 15;
+	if (left + width > viewLeft + viewWidth) {
+		left = mouseX - 15 - width;
+	}
+	left = Math.max(viewLeft, Math.min(left, viewLeft + viewWidth - width));
+	var top = Math.max(viewTop, Math.min(mouseY, viewTop + viewHeight - height));
+	popup.css({ "left": left, "top": top });
 }
 
 function CloseSetpointPopup() {

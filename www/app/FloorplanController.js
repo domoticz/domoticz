@@ -36,6 +36,13 @@ define(['app', 'livesocket'], function (app) {
 		}
 
 		function FPtouchstart(e) {
+			// A second finger makes it a zoom or a pan: no swipe, and no device popup.
+			// The flag stays until the next gesture starts, the fingers lift one by one.
+			$scope.multiTouch = (e.touches.length > 1);
+			if ($scope.multiTouch) {
+				Device.popupCancelDelay();
+				$scope.lastTouch = 0;
+			}
 			$scope.isScrolling = false;
 			var touch = e.changedTouches ? e.changedTouches[0] : null;
 			$scope.touchStartX = touch ? touch.pageX : 0;
@@ -51,7 +58,12 @@ define(['app', 'livesocket'], function (app) {
 			}
 
 			var touch = e.changedTouches ? e.changedTouches[0] : null;
-			if (!touch) return;
+			if (!touch || $scope.multiTouch) {
+				$scope.isScrolling = false;
+				return;
+			}
+			// while the page is pinch zoomed, moving a finger pans the page
+			var pageZoomed = !!$window.visualViewport && ($window.visualViewport.scale > 1.01);
 
 			var endX   = touch.pageX;
 			var endY   = touch.pageY;
@@ -60,7 +72,7 @@ define(['app', 'livesocket'], function (app) {
 
 			var SWIPE_THRESHOLD = 50;
 
-			if ($scope.isScrolling && Math.abs(deltaX) > SWIPE_THRESHOLD && Math.abs(deltaX) > Math.abs(deltaY)) {
+			if ($scope.isScrolling && !pageZoomed && Math.abs(deltaX) > SWIPE_THRESHOLD &&Math.abs(deltaX) > Math.abs(deltaY)) {
 				if (deltaX < 0 && $scope.actFloorplan < $scope.FloorplanCount - 1) {
 					$scope.actFloorplan++;
 					ScrollFloorplans($scope.floorPlans[$scope.actFloorplan].tagName);
@@ -141,12 +153,12 @@ define(['app', 'livesocket'], function (app) {
 						// Image has loaded, now load it into SVG
 						var svgCont = document.getElementById(tagName + '_svg');
 						svgCont.setAttribute("viewBox", "0 0 " + target.naturalWidth + " " + target.naturalHeight);
-						svgCont.appendChild(makeSVGnode('g', { id: tagName + '_grp', transform: 'translate(0,0) scale(1)', style: "", zoomed: "false" }, ''));
-						//svgCont.childNodes[0].appendChild(makeSVGnode('rect', { width: "100%", height: "100%", fill: "white" }, ''));
-						svgCont.childNodes[0].appendChild(makeSVGnode('image', { width: "100%", height: "100%", "xlink:href": $scope.floorPlans[i].Image }, ''));
-						svgCont.childNodes[0].appendChild(makeSVGnode('g', { id: tagName + '_Content', 'class': 'FloorContent' }, ''));
-						svgCont.childNodes[0].appendChild(makeSVGnode('g', { id: tagName + '_Rooms', 'class': 'FloorRooms' }, ''));
-						svgCont.childNodes[0].appendChild(makeSVGnode('g', { id: tagName + '_Devices', transform: 'scale(1)' }, ''));
+						// not childNodes[0]: the svg may already hold the style of a selector switch
+						var grp = svgCont.appendChild(makeSVGnode('g', { id: tagName + '_grp', transform: 'translate(0,0) scale(1)', style: "", zoomed: "false" }, ''));
+						grp.appendChild(makeSVGnode('image', { width: "100%", height: "100%", "xlink:href": $scope.floorPlans[i].Image }, ''));
+						grp.appendChild(makeSVGnode('g', { id: tagName + '_Content', 'class': 'FloorContent' }, ''));
+						grp.appendChild(makeSVGnode('g', { id: tagName + '_Rooms', 'class': 'FloorRooms' }, ''));
+						grp.appendChild(makeSVGnode('g', { id: tagName + '_Devices', transform: 'scale(1)' }, ''));
 						svgCont.setAttribute("style", "display:inline; position: relative;");
 						target.parentNode.removeChild(target);
 						$scope.ShowRooms(i);
@@ -342,7 +354,9 @@ define(['app', 'livesocket'], function (app) {
 					if (existing != undefined) {
 						dev.htmlMinimum(existing.parentNode);
 						// An open popup can change size with its content (Text devices); fit it again
-						if ($(document.getElementById(dev.uniquename + "_Detail")).css('display') == 'inline') {
+						// style.display: asking for the computed style recalculates the whole page
+						var detail = document.getElementById(dev.uniquename + "_Detail");
+						if (detail && detail.style.display == 'inline') {
 							Device.popupFit(dev.uniquename);
 						}
 					}
@@ -369,16 +383,17 @@ define(['app', 'livesocket'], function (app) {
 				$scope.mytimer = undefined;
 			}
 
-			livesocket.getJson("json.htm?type=command&param=getdevices&filter=all&used=true&order=Name&lastupdate=" + $.LastUpdateTime, function (data) {
+			livesocket.getJson("json.htm?type=command&param=getdevices&filter=all&used=true&order=Name&lastupdate=" + $scope.lastUpdateTime,function (data) {
 				if (typeof data.ServerTime != 'undefined') {
 					$rootScope.SetTimeAndSun(data.Sunrise, data.Sunset, data.ServerTime);
 				}
 
-				if (typeof data.result != 'undefined') {
-					if (typeof data.ActTime != 'undefined') {
-						$scope.lastUpdateTime = data.ActTime;
-					}
+				// also without results, or the next refresh asks for the same changes again
+				if (typeof data.ActTime != 'undefined') {
+					$scope.lastUpdateTime = data.ActTime;
+				}
 
+				if (typeof data.result != 'undefined') {
 					/*
 						Render all the widgets at once.
 					*/
@@ -488,6 +503,7 @@ define(['app', 'livesocket'], function (app) {
 			$('#floorplancontent').html($compile(htmlcontent)($scope));
 			$('#floorplancontent').i18n();
 
+			svgTextWidths.clear();	// styles may differ since the last visit
 			Device.useSVGtags = true;
 			Device.backFunction = 'ShowFloorplans';
 			Device.switchFunction = DebouncedRefreshFPDevices;
