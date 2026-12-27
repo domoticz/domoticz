@@ -4,7 +4,7 @@ Using the Python3 pytest and pytest-bdd packages, some testing of Domoticz has b
 
 ## GOAL
 
-Prevent _regressions_ and maybe even do __Behavior Driven Development__ where _first_ the _intended behavior_ gets described and _second_ the test is used to validate it the implemention actually works as intended.
+Prevent _regressions_ and maybe even do __Behavior Driven Development__ where _first_ the _intended behavior_ gets described and _second_ the test is used to validate if the implementation actually works as intended.
 
 To describe the _intended behavior_ the test are written in [_Gherkin syntax_](https://cucumber.io/docs/gherkin/) (Given, when, then)
 
