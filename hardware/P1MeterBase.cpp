@@ -390,6 +390,67 @@ void P1MeterBase::UpdateEnergyCounter(uint32_t& counter, const unsigned long val
 		counter = value;
 }
 
+// Older versions stored the total of the meter as tariff 1 and added tariff 2 to it. The history they
+// left behind would make the first correct reading look like a huge usage, so it is corrected once:
+// in every such row tariff 1 is the stored total minus the tariff 2 of that same row. Only the short
+// log is changed, the days already in the calendar keep their values.
+void P1MeterBase::RepairDoubleCountedTariff2()
+{
+	const bool bHasUsage = (m_total_usage != 0) && (m_power.powerusage2 != 0);
+	const bool bHasDeliv = (m_total_deliv != 0) && (m_power.powerdeliv2 != 0);
+	if (!bHasUsage && !bHasDeliv)
+		return;
+
+	auto result = m_sql.safe_query("SELECT ID, sValue FROM DeviceStatus WHERE (HardwareID=%d AND DeviceID='%d' AND Unit=%d AND Type=%d AND SubType=%d)",
+		m_HwdID, m_power.ID, m_power.subtype, pTypeP1Power, m_power.subtype);
+	if (result.empty())
+		return;
+	const std::string idx = result[0][0];
+	const std::string szMarker = "P1Tariff2Checked_" + idx;
+	int nChecked = 0;
+	if (m_sql.GetPreferencesVar(szMarker, nChecked))
+	{
+		m_bTariffHistoryChecked = true;
+		return;
+	}
+
+	std::vector<std::string> values;
+	StringSplit(result[0][1], ";", values);
+	if (values.size() < 6)
+		return;
+
+	// the stored counters add up to more than the meter has ever counted: the total is in counter 1
+	auto isDoubleCounted = [](const std::string& counter1, const std::string& counter2, const unsigned long total) {
+		const unsigned long long c1 = std::strtoull(counter1.c_str(), nullptr, 10);
+		const unsigned long long c2 = std::strtoull(counter2.c_str(), nullptr, 10);
+		return (c1 >= c2) && (c1 <= total) && (c1 + c2 > total + 10ULL);
+	};
+	const bool bUsage = bHasUsage && isDoubleCounted(values[0], values[1], m_total_usage);
+	const bool bDeliv = bHasDeliv && isDoubleCounted(values[2], values[3], m_total_deliv);
+	// Marked before anything is changed: an interrupted correction must never be applied twice, and a
+	// later meter replacement must not be mistaken for a double counted history.
+	m_sql.UpdatePreferencesVar(szMarker, 1);
+	m_bTariffHistoryChecked = true;
+	if (!bUsage && !bDeliv)
+		return;
+
+	const auto rows = m_sql.safe_query("SELECT COUNT(*) FROM MultiMeter WHERE (DeviceRowID='%q')", idx.c_str());
+	if (bUsage)
+	{
+		m_sql.safe_query("UPDATE MultiMeter SET Value1=Value1-Value5 WHERE (DeviceRowID='%q' AND Value1>=Value5)", idx.c_str());
+		values[0] = std::to_string(std::strtoull(values[0].c_str(), nullptr, 10) - std::strtoull(values[1].c_str(), nullptr, 10));
+	}
+	if (bDeliv)
+	{
+		m_sql.safe_query("UPDATE MultiMeter SET Value2=Value2-Value6 WHERE (DeviceRowID='%q' AND Value2>=Value6)", idx.c_str());
+		values[2] = std::to_string(std::strtoull(values[2].c_str(), nullptr, 10) - std::strtoull(values[3].c_str(), nullptr, 10));
+	}
+	// also the last value, so this is not done a second time
+	const std::string sValue = values[0] + ";" + values[1] + ";" + values[2] + ";" + values[3] + ";" + values[4] + ";" + values[5];
+	m_sql.safe_query("UPDATE DeviceStatus SET sValue='%q' WHERE (ID='%q')", sValue.c_str(), idx.c_str());
+	Log(LOG_STATUS, "Tariff 2 was counted twice by an earlier version, corrected %s short log entries of device %s", rows.empty() ? "0" : rows[0][0].c_str(), idx.c_str());
+}
+
 bool P1MeterBase::MatchLine()
 {
 	try {
@@ -482,6 +543,10 @@ bool P1MeterBase::MatchLine()
 				// x.8.0 is the total of all tariffs. A Luxembourg meter sends only this total, but Hungarian and
 				// Lithuanian meters send it together with the tariff counters. Domoticz adds up counter 1 and 2,
 				// so counter 1 gets the part of the total that is not in counter 2.
+				if (!m_bTariffHistoryChecked && (m_total_usage || m_total_deliv))
+				{
+					RepairDoubleCountedTariff2();
+				}
 				if (!m_total_usage)
 					UpdateEnergyCounter(m_power.powerusage1, m_tariff1_usage);
 				else if (m_total_usage > m_power.powerusage2)

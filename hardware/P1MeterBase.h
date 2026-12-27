@@ -93,6 +93,8 @@ private:
 	void Init();
 	bool MatchLine();
 	void ResetTelegramCounters();
+	void RepairDoubleCountedTariff2();
+	bool m_bTariffHistoryChecked = false;
 	void UpdateEnergyCounter(uint32_t& counter, unsigned long value);
 	void ParseP1Data(const uint8_t *pDataIn, int LenIn, bool disable_crc, int ratelimit);
 
