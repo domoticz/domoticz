@@ -610,7 +610,7 @@ namespace
 		static const std::set<std::string> handled = { "switch", "cover", "light", "cct", "pm1", "em1", "em", "em1data", "emdata", "devicepower", "temperature", "humidity", "illuminance",
 							       "rgb", "rgbw", "rgbcct", "input", "thermostat", "smoke", "flood", "motion", "valve", "presence", "presencezone",
 							       // not devices: scripts, schedules and the virtual and BTHome building blocks
-							       "script", "bthomedevice", "bthomesensor", "boolean", "number", "text", "enum", "button", "group", "knx", "zigbee" };
+							       "script", "infino", "bthomedevice", "bthomesensor", "boolean", "number", "text", "enum", "button", "group", "knx", "zigbee" };
 
 		// A Gen3/Gen4 light, cct or rgb(w) carries its own temperature inside the component and has no separate
 		// temperature:0 sensor; surface that as the node device temperature only when there is no usable standalone
@@ -656,7 +656,7 @@ namespace
 			if (type == "switch")
 			{
 				MapGen2Switch(builder, component, id);
-				AddMeter(builder, "switch", id, 0, id, builder.Label("switch", id), ReadGen2Meter(component), true);
+				AddMeter(builder, "switch", id, 0, id, builder.Label("switch", id), ReadGen2Meter(component, true), true);
 			}
 			else if (type == "cover")
 			{

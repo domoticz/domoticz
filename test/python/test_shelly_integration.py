@@ -543,6 +543,15 @@ def test_gen3_color_bulb_follows_the_device(env):
     assert wait_for(lambda: (color() or {}).get("m") == 3 and color()["g"] == 200), color()
 
 
+def test_gen2_relay_reports_returned_energy_and_ignores_infino(env):
+    wait_devices(env, "TWD")
+    env.mocks["TWD"].push_status({"switch:0": {"apower": -120.0, "aenergy": {"total": 3050.643}, "ret_aenergy": {"total": 3047.417}},
+                                  "infino:0": {"id": 0}})
+    assert wait_for(lambda: [d for d in env.domo.node_devices(hw_of(env, "TWD"), "TWD") if d["Name"].endswith("Returned energy")]), \
+        [d["Name"] for d in env.domo.node_devices(hw_of(env, "TWD"), "TWD")]
+    assert "'infino'" not in env.domo.log_text()
+
+
 def test_gen2_switch_command_reaches_the_device(env):
     devices = wait_devices(env, "TWD")
     dev = find(devices, Type=pTypeLighting2)[0]
