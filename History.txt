@@ -53,6 +53,7 @@ Version 2026.xxxx
 - Fixed: Dashboard Dynamic, the Website Embed widget shows the 'Script execution enabled' warning only while editing, and sends the Domoticz origin as referrer so sites like YouTube can be embedded (#7038)
 - Fixed: Database, restoring a backup now checks that the file is a valid Domoticz database before replacing the current one
 - Fixed: Dynamic price, a Managed Counter (like the Enever Daily Electricity Price) selected as Electricity Price Device set the gas price instead, so electricity costs stayed 0 (#7188)
+- Fixed: dzVents, a date rule range that crosses New Year (like 'on 15/11-10/2') now also matches the months in between (#7265)
 - Fixed: dzVents, an integer sValue3 in an IFTTT trigger overwrote sValue2
 - Fixed: dzVents, the daily rain value of a rain device is now reset at midnight like the web interface, instead of keeping the previous day's value until the next device update (#7224)
 - Fixed: dzVents, the YouLess counterDeliveredToday read 0 when the day total was a single digit without decimals, as a YouLess counter with the meter type Counter and no unit shows it
