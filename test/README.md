@@ -58,6 +58,21 @@ It starts its own Domoticz with a throwaway database (same single-instance
 caveat as above) and takes about two minutes, because it waits for Domoticz to
 write the short log.
 
+### P1 smart meter totals
+
+`python/test_p1_meter.py` plays telegrams to the "P1 Smart Meter with LAN
+interface" hardware and checks that the stored counters and the shown usage and
+delivery match the meter. It covers meters that send a counter per tariff
+(Netherlands, Belgium), only the total (Luxembourg) or both (Hungary,
+Lithuania).
+
+```
+python test/python/test_p1_meter.py msbuild/x64/Debug/domoticz.exe
+```
+
+It starts its own Domoticz with a throwaway database (same single-instance
+caveat as above) and takes less than a minute.
+
 ### Device calibration (AddjValue/AddjMulti)
 
 `python/test_calibration.py` proves whether calibration offsets (the device
