@@ -167,6 +167,8 @@ namespace Plugins {
 		DECLARE_PYTHON_SYMBOL(PyObject*, PyEval_EvalCode, PyObject* COMMA PyObject* COMMA PyObject*);
 		DECLARE_PYTHON_SYMBOL(long, PyType_GetFlags, PyTypeObject*);
 		DECLARE_PYTHON_SYMBOL(void, _Py_Dealloc, PyObject*);
+		DECLARE_PYTHON_SYMBOL(void, Py_IncRef, PyObject*);
+		DECLARE_PYTHON_SYMBOL(void, Py_DecRef, PyObject*);
 
 #ifdef WIN32
 		// LoadLibrary only looks in the process folder, System32 and PATH. Neither the
@@ -358,6 +360,8 @@ namespace Plugins {
 					RESOLVE_PYTHON_SYMBOL(PyEval_EvalCode);
 					RESOLVE_PYTHON_SYMBOL(PyType_GetFlags);
 					RESOLVE_PYTHON_SYMBOL(_Py_Dealloc);
+					RESOLVE_PYTHON_SYMBOL(Py_IncRef);
+					RESOLVE_PYTHON_SYMBOL(Py_DecRef);
 					break;
 				}
 			}
@@ -609,27 +613,16 @@ extern	SharedLibraryProxy* pythonLib;
 #define	PyEval_EvalCode			pythonLib->PyEval_EvalCode
 #define	PyType_GetFlags			pythonLib->PyType_GetFlags
 #define	_Py_Dealloc			pythonLib->_Py_Dealloc
-#if PY_VERSION_HEX >= 0x03090000
-#	ifndef _Py_DEC_REFTOTAL
-	/* _Py_DEC_REFTOTAL macro has been removed from Python 3.9 by: https://github.com/python/cpython/commit/49932fec62c616ec88da52642339d83ae719e924 */
-#		ifdef Py_REF_DEBUG
-#			define _Py_DEC_REFTOTAL _Py_RefTotal--
-#		else
-#			define _Py_DEC_REFTOTAL
-#		endif
-#	endif
-#endif
-#if PY_VERSION_HEX >= 0x030800f0
+// Leave the counting to the Python library that was loaded at run time. Since Python 3.12 the
+// reference count of an immortal object (None, True, ...) must not change, and the layout of the
+// counter differs between the versions.
 static inline void py3__Py_INCREF(PyObject* op)
 {
-#ifdef Py_REF_DEBUG
-	_Py_RefTotal++;
-#endif
-	op->ob_refcnt++;
+	pythonLib->Py_IncRef(op);
 }
 
 #undef Py_INCREF
-#define Py_INCREF(op) py3__Py_INCREF(_PyObject_CAST(op))
+#define Py_INCREF(op) py3__Py_INCREF((PyObject*)(op))
 
 static inline void py3__Py_XINCREF(PyObject* op)
 {
@@ -640,30 +633,15 @@ static inline void py3__Py_XINCREF(PyObject* op)
 }
 
 #undef Py_XINCREF
-#define Py_XINCREF(op) py3__Py_XINCREF(_PyObject_CAST(op))
+#define Py_XINCREF(op) py3__Py_XINCREF((PyObject*)(op))
 
-static inline void py3__Py_DECREF(const char* filename, int lineno, PyObject* op)
+static inline void py3__Py_DECREF(PyObject* op)
 {
-	(void)filename; /* may be unused, shut up -Wunused-parameter */
-	(void)lineno;	/* may be unused, shut up -Wunused-parameter */
-	_Py_DEC_REFTOTAL;
-	if (--op->ob_refcnt != 0)
-	{
-#ifdef Py_REF_DEBUG
-		if (op->ob_refcnt < 0)
-		{
-			_Py_NegativeRefcount(filename, lineno, op);
-		}
-#endif
-	}
-	else
-	{
-		_Py_Dealloc(op);
-	}
+	pythonLib->Py_DecRef(op);
 }
 
 #undef Py_DECREF
-#define Py_DECREF(op) py3__Py_DECREF(__FILE__, __LINE__, _PyObject_CAST(op))
+#define Py_DECREF(op) py3__Py_DECREF((PyObject*)(op))
 
 static inline void py3__Py_XDECREF(PyObject* op)
 {
@@ -674,8 +652,18 @@ static inline void py3__Py_XDECREF(PyObject* op)
 }
 
 #undef Py_XDECREF
-#define Py_XDECREF(op) py3__Py_XDECREF(_PyObject_CAST(op))
-#endif
+#define Py_XDECREF(op) py3__Py_XDECREF((PyObject*)(op))
+
+// Py_RETURN_NONE uses Py_NewRef(). The one from Python.h calls Py_IncRef() directly since
+// Python 3.14.11, which does not link.
+static inline PyObject* py3__Py_NewRef(PyObject* op)
+{
+	Py_INCREF(op);
+	return op;
+}
+
+#undef Py_NewRef
+#define Py_NewRef(op) py3__Py_NewRef((PyObject*)(op))
 #pragma pop_macro("_DEBUG")
 } // namespace Plugins
 #endif //#ifdef ENABLE_PYTHON
