@@ -37,6 +37,8 @@ define(['app.notifications', 'app.permissions', 'angular-websocket'], function (
 		var requestsQueue = [];
 		var pluginListeners = {};
 		var activePluginTopics = {};
+		var wasConnected = false;
+		var lastActTime = 0;	// server time of the last data, to know what was missed
 
 		init();
 
@@ -77,6 +79,10 @@ define(['app.notifications', 'app.permissions', 'angular-websocket'], function (
 				Object.keys(activePluginTopics).forEach(function (name) {
 					subscribeTo('plugin:' + name);
 				});
+				if (wasConnected) {
+					getMissedUpdates();
+				}
+				wasConnected = true;
 			});
 
 			// A new login lifts a refusal by the server
@@ -136,6 +142,32 @@ define(['app.notifications', 'app.permissions', 'angular-websocket'], function (
 					refusalRetried = false;
 				}
 				handleClose(event.code);
+			});
+		}
+
+		/*
+			The updates sent while the connection was down are lost, and a page asks for its
+			devices only once. So get everything that changed since the last data and pass it
+			on as if the server had just sent it.
+		*/
+		function getMissedUpdates() {
+			// without a time the server would send every device
+			if (!lastActTime) {
+				return;
+			}
+			var since = '&lastupdate=' + (lastActTime - 1);
+			getJson('json.htm?type=command&param=getdevices&filter=all&used=true' + since, function (data) {
+				(data.result || []).forEach(function (device) {
+					// this list has the scenes and groups too, but they have their own event
+					if (device.Type !== 'Scene' && device.Type !== 'Group') {
+						$rootScope.$broadcast('device_update', device);
+					}
+				});
+			});
+			getJson('json.htm?type=command&param=getscenes' + since, function (data) {
+				(data.result || []).forEach(function (scene) {
+					$rootScope.$broadcast('scene_update', scene);
+				});
 			});
 		}
 
@@ -294,11 +326,13 @@ define(['app.notifications', 'app.permissions', 'angular-websocket'], function (
 
 			var requestInfo = requestsQueue[requestIndex];
 			var payload = msg.data ? JSON.parse(msg.data) : msg;
+			lastActTime = payload.ActTime || lastActTime;
 			requestInfo.callback(payload);
 			requestsQueue.splice(requestIndex, 1);
 		}
 
 		function handleTimeUpdate(msg) {
+			lastActTime = msg.ActTime || lastActTime;
 			if (typeof msg.ServerTime !== 'undefined') {
 				$rootScope.$broadcast('time_update', {
 					serverTime: msg.ServerTime,

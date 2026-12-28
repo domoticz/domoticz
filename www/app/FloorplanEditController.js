@@ -67,7 +67,7 @@ define(['app'], function (app) {
 				else ShowNotify('Select a Floorplan and Room first.', 2500, true);
 			}
 			else {
-				PolyClick(event);
+				$scope.PolyClick(event);
 			}
 		}
 
@@ -255,7 +255,7 @@ define(['app'], function (app) {
 			}
 
 			$.ajax({
-				url: "json.htm?type=command&param=updatefloorplan&idx=" + idx + "&name=" + csettings.name + "&scalefactor=" + csettings.scalefactor,
+				url: "json.htm?type=command&param=updatefloorplan&idx=" + idx + "&name=" + encodeURIComponent(csettings.name) + "&scalefactor=" + csettings.scalefactor,
 				async: false,
 				dataType: 'json',
 				success: function (data) {
@@ -341,7 +341,7 @@ define(['app'], function (app) {
 								"Order": item.Order,
 								"Plans": item.Plans,
 								"0": previewimg,
-								"1": item.Name,
+								"1": $('<div/>').text(item.Name).html(),
 								"2": (item.Plans>0)?item.Plans:"-",
 								"3": item.ScaleFactor,
 								"4": updownImg
@@ -501,7 +501,7 @@ define(['app'], function (app) {
 
 			// if we are zoomed in, zoom out before changing rooms by faking a click in the polygon
 			if ($("#floorplangroup")[0].getAttribute("zoomed") == "true") {
-				PolyClick();
+				$scope.PolyClick();
 			}
 			$("#roomplangroup").empty();
 			$("#roompolyarea").attr("title", "");
@@ -528,7 +528,8 @@ define(['app'], function (app) {
 							oTable.row.add({
 								"DT_RowId": item.idx,
 								"Area": item.Area,
-								"0": item.Name,
+								"Name": item.Name,
+								"0": $('<div/>').text(item.Name).html(),
 								"1": ((item.Area.length == 0) ? '<i class="fa-solid fa-circle-xmark dz-chrome-icon dz-act-danger"></i>' : '<i class="fa-solid fa-circle-check dz-chrome-icon dz-act-add"></i>'),
 								"2": item.Area
 							}).draw();
@@ -551,7 +552,7 @@ define(['app'], function (app) {
 								ConfirmNoUpdate(this, function (param) {
 									// if we are zoomed in, zoom out before changing rooms by faking a click in the polygon
 									if ($("#floorplangroup")[0].getAttribute("zoomed") == "true") {
-										PolyClick();
+										$scope.PolyClick();
 									}
 									if ($(param).hasClass('row_selected')) {
 										$(param).removeClass('row_selected');
@@ -573,7 +574,7 @@ define(['app'], function (app) {
 											$("#floorplaneditcontent #delclractive #activeplandelete").attr("href", "javascript:DeleteFloorplanPlan(" + idx + ")");
 											$("#floorplaneditcontent #delclractive #activeplanupdate").attr("href", "javascript:UpdateFloorplanPlan(" + idx + ",false)");
 											$("#floorplaneditcontent #delclractive #activeplanclear").attr("href", "javascript:UpdateFloorplanPlan(" + idx + ",true)");
-											$("#roompolyarea").attr("title", data["0"]);
+											$("#roompolyarea").attr("title", data["Name"]);
 											$("#roompolyarea").attr("points", data["2"]);
 											$("#floorplangroup").attr("planidx", idx);
 											$('#floorplanimage').css('cursor', 'crosshair');

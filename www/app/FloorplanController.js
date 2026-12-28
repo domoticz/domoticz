@@ -1,4 +1,6 @@
 define(['app', 'livesocket'], function (app) {
+	var lastFloorplan = null;	// idx of the plan, to open the same plan again after the Log of a device
+
 	app.controller('FloorplanController', function ($scope, $rootScope, $location, $window, $http, $interval, $compile, permissions, livesocket) {
 
 		$scope.floorPlans;
@@ -47,10 +49,57 @@ define(['app', 'livesocket'], function (app) {
 			var touch = e.changedTouches ? e.changedTouches[0] : null;
 			$scope.touchStartX = touch ? touch.pageX : 0;
 			$scope.touchStartY = touch ? touch.pageY : 0;
+			// a finger moved in a popup (on a slider, or in the setpoint popup) does not change the plan
+			$scope.touchInPlan = isInPlan(e.target);
 		};
 		function FPtouchmove(e) { $scope.isScrolling = true; };
+
+		// inside the plan, not in a popup
+		function isInPlan(el) {
+			return ($(el).closest('#fpwrapper').length > 0) && ($(el).closest('.DeviceDetails').length == 0);
+		}
+		// on the plan itself: not on a device icon either
+		function isOnPlan(el) {
+			return isInPlan(el) && ($(el).closest('.DeviceIcon').length == 0);
+		}
+
+		// the button of a device that a click would operate, or null
+		function commandButton(el) {
+			var icon = $(el).closest('.DeviceIcon');
+			if (icon.length > 0) {
+				return icon.attr('id').replace(/_Icon$/, '') + '|1';
+			}
+			var image = $(el).closest('#image, #image2');
+			var detail = image.closest('.DeviceDetails');
+			if (detail.length > 0) {
+				return detail.attr('id').replace(/_Detail$/, '') + ((image.attr('id') == 'image') ? '|1' : '|2');
+			}
+			return null;
+		}
+
+		// Two quick clicks (or taps) on the same button send only one command: after the first one the icon is redrawn
+		// with the opposite command, so the second click would undo it. After Set or X in the setpoint popup, the popup is
+		// gone and the second click would reach the device under it.
+		var lastClick = { time: 0, x: 0, y: 0, button: null, outsidePlan: false };
+		function FPclick(e) {
+			var button = commandButton(e.target);
+			if (button != null && (e.timeStamp - lastClick.time < 500)) {
+				var near = (Math.abs(e.clientX - lastClick.x) < 50) && (Math.abs(e.clientY - lastClick.y) < 50);
+				if (button == lastClick.button || (lastClick.outsidePlan && near)) {
+					e.stopPropagation();
+					Device.popupCancelDelay();
+					return;
+				}
+			}
+			lastClick = { time: e.timeStamp, x: e.clientX, y: e.clientY, button: button, outsidePlan: $(e.target).closest('#fpwrapper').length == 0 };
+		};
+		// the page waits for the answer to a command, so the time is counted from the end of the first click
+		function FPclickDone(e) {
+			if (e.timeStamp == lastClick.time) { lastClick.time = performance.now(); }
+		};
+
 		function FPtouchend(e) {
-			if (e.target.getAttribute('related') != null) {
+			if (!$scope.multiTouch && e.target.getAttribute('related') != null) {
 				$("#BulletImages").children().css({ 'display': 'none' });
 				e.preventDefault();
 				ScrollFloorplans(e.target.getAttribute('related'));
@@ -72,7 +121,7 @@ define(['app', 'livesocket'], function (app) {
 
 			var SWIPE_THRESHOLD = 50;
 
-			if ($scope.isScrolling && !pageZoomed && Math.abs(deltaX) > SWIPE_THRESHOLD &&Math.abs(deltaX) > Math.abs(deltaY)) {
+			if ($scope.isScrolling && !pageZoomed && $scope.touchInPlan && Math.abs(deltaX) > SWIPE_THRESHOLD &&Math.abs(deltaX) > Math.abs(deltaY)) {
 				if (deltaX < 0 && $scope.actFloorplan < $scope.FloorplanCount - 1) {
 					$scope.actFloorplan++;
 					ScrollFloorplans($scope.floorPlans[$scope.actFloorplan].tagName);
@@ -85,12 +134,20 @@ define(['app', 'livesocket'], function (app) {
 				var dx = endX - $scope.lastTouchX;
 				var dy = endY - $scope.lastTouchY;
 				var distance = Math.sqrt(dx * dx + dy * dy);
-				if (timeDelta < 500 && timeDelta > 0 && distance < 50) {
+				// a double tap counts only if both taps are on the plan (not + pressed twice in the setpoint popup)
+				var onPlan = isOnPlan(e.target);
+				if (onPlan && $scope.firstTapOnPlan && timeDelta < 500 && timeDelta > 0 && distance < 50) {
+					e.preventDefault(); // no click: full screen moves the plan, and the click would land on another device
+					if ($(e.target).is('.hoverable')) { $scope.RoomClick(e); } // on a room, the second tap still counts
 					$scope.doubleClick();
+					$scope.lastTouch = (new Date()).getTime();
+					$scope.firstTapOnPlan = false;
+					return;
 				}
 				$scope.lastTouch  = (new Date()).getTime();
 				$scope.lastTouchX = endX;
 				$scope.lastTouchY = endY;
+				$scope.firstTapOnPlan = onPlan;
 			}
 			$scope.isScrolling = false;
 		};
@@ -122,7 +179,7 @@ define(['app', 'livesocket'], function (app) {
 					}
 				}
 			}
-			$("#copyright").attr("style", "position:fixed");
+			$("#copyright").css('position', 'fixed');	// it stays hidden in full screen
 		}
 
 		function updateNavArrows() {
@@ -133,6 +190,7 @@ define(['app', 'livesocket'], function (app) {
 
 		function FPkeydown(e) {
 			if ($scope.FloorplanCount <= 1) return;
+			if ($(e.target).is('input, textarea, select')) return;	// the arrows move the cursor in the text
 			if (e.keyCode === 37 && $scope.actFloorplan > 0) {
 				$scope.actFloorplan--;
 				ScrollFloorplans($scope.floorPlans[$scope.actFloorplan].tagName);
@@ -332,8 +390,11 @@ define(['app', 'livesocket'], function (app) {
 
 		RefreshItem = function (item) {
 			var compoundDevice = (item.Type.indexOf('+') >= 0);
+			// scenes and groups have their own idx numbers, which a device can have too
+			var isScene = (item.Type === 'Scene') || (item.Type === 'Group');
 			$(".Device_" + item.idx).each(function () {
 				var aSplit = $(this).attr("id").split("_");
+				if (((aSplit[0] === 'Scene') || (aSplit[0] === 'Group')) !== isScene) { return; }
 				item.FloorID = aSplit[1];
 				item.PlanID = aSplit[2];
 				item.Scale = $scope.floorPlans[$scope.GetFloorplanIdx(item.FloorID)].scaleFactor;
@@ -362,7 +423,7 @@ define(['app', 'livesocket'], function (app) {
 					}
 				}
 				catch (err) {
-					$.cachenoty = generate_noty('error', '<b>Device refresh error</b> ' + dev.name + '<br>' + err, 5000);
+					$.cachenoty = generate_noty('error', '<b>Device refresh error</b> ' + item.Name + '<br>' + err, 5000);
 				}
 			});
 		}
@@ -519,7 +580,8 @@ define(['app', 'livesocket'], function (app) {
 				var data = response.data;
 				if (typeof data.result != 'undefined') {
 					// Preserve the current floorplan index if it's already set
-					var savedFloorplanIdx = (typeof $scope.actFloorplan != "undefined") ? $scope.actFloorplan : 0;
+					var savedFloorplanIdx = (typeof $scope.actFloorplan != "undefined") ? $scope.actFloorplan
+						: data.result.findIndex(function (plan) { return plan.idx === lastFloorplan; });
 					var wasPreviouslySet = (typeof $scope.actFloorplan != "undefined");
 					
 					$scope.FloorplanCount = data.result.length;
@@ -567,7 +629,8 @@ define(['app', 'livesocket'], function (app) {
 
 					//Lets start
 					$.each(data.result, function (i, item) {
-						var tagName = item.Name.replace(/\s/g, '_') + "_" + item.idx;
+						// used in ids, in jQuery selectors and in an onload attribute
+						var tagName = item.Name.replace(/[^\w-]/g, '_') + "_" + item.idx;
 						$scope.floorPlans[i].floorID = item.idx;
 						$scope.floorPlans[i].xImageSize = 0;
 						$scope.floorPlans[i].yImageSize = 0;
@@ -641,7 +704,10 @@ define(['app', 'livesocket'], function (app) {
 					$scope.doubleClick();
 				}
 
-				$("#fpwrapper").dblclick(function () { $scope.doubleClick(); })
+				$("#fpwrapper").dblclick(function (e) {
+					// only for the mouse: the browser can also send dblclick after two taps, FPtouchend handles those
+					if (isOnPlan(e.target) && ((new Date()).getTime() - $scope.lastTouch > 500)) { $scope.doubleClick(); }
+				})
 					.attr('fullscreen', ($(".navbar").css('display') == 'none') ? 'true' : 'false');
 			});
 
@@ -654,11 +720,15 @@ define(['app', 'livesocket'], function (app) {
 			document.addEventListener('touchstart', FPtouchstart, { passive: true });
 			document.addEventListener('touchmove', FPtouchmove, { passive: true });
 			document.addEventListener('touchend', FPtouchend, { passive: false });
+			document.addEventListener('click', FPclick, true);
+			document.addEventListener('click', FPclickDone);
 			$("body").css('overflow', 'hidden')
 				.on('pageexit', function () {
 					document.removeEventListener('touchstart', FPtouchstart);
 					document.removeEventListener('touchmove', FPtouchmove);
 					document.removeEventListener('touchend', FPtouchend);
+					document.removeEventListener('click', FPclick, true);
+					document.removeEventListener('click', FPclickDone);
 					document.removeEventListener('keydown', FPkeydown);
 					$(".fp-nav-arrow").hide();
 					$(window).off('resize');
@@ -691,6 +761,10 @@ define(['app', 'livesocket'], function (app) {
 				$scope.$on('device_update', function (event, deviceData) {
 					RefreshItem(deviceData);
 				});
+				$scope.$on('scene_update', function (event, sceneData) {
+					// this comes from getscenes, which does not send TypeImg and Image
+					RefreshItem(angular.extend({ TypeImg: sceneData.Type.toLowerCase(), Image: 'Push' }, sceneData));
+				});
 
 			}
 			catch (err) {
@@ -698,6 +772,8 @@ define(['app', 'livesocket'], function (app) {
 			}
 		};
 		$scope.$on('$destroy', function () {
+			var shown = $scope.floorPlans && $scope.floorPlans[$scope.actFloorplan];
+			lastFloorplan = shown ? shown.idx : null;
 			$interval.cancel($scope.mytimer);
 			$scope.mytimer = undefined;
 			if (refreshDebounceTimer) {
