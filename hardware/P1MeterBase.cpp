@@ -28,6 +28,7 @@ enum class _eP1MatchType {
 
 #define P1MAXTOTALPOWER 55200		// Define Max total Power possible (80A * 3fase * 230V)
 #define P1MAXPHASEPOWER 18400		// Define Max phase Power possible (80A * 3fase * 230V)
+#define P1MAXTELEGRAMSIZE 4096		// Discard longer telegrams (Hungarian meters send over 2200 characters, 1024 of them are the text message)
 
 #define P1SMID		"/"				// Smart Meter ID. Used to detect start of telegram.
 #define P1VER		"1-3:0.2.8"		// P1 version
@@ -1421,7 +1422,7 @@ void P1MeterBase::ParseP1Data(const uint8_t* pDataIn, const int LenIn, const boo
 		else
 		{
 			m_msgLen++;
-			if (m_msgLen > 2000)
+			if (m_msgLen > P1MAXTELEGRAMSIZE)
 			{
 				// discard oversized message
 				if ((Len > 600) || (pData[0] == 0x21))
