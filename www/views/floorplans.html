@@ -29,6 +29,9 @@
 			overflow-y: hidden;
 			overflow-x: hidden;
 			-webkit-overflow-scrolling: touch;
+			/* the dashboard removes noselect from the body: a double click must not select device texts */
+			-webkit-user-select: none;
+			user-select: none;
 		}
 
 		.floorplan {

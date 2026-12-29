@@ -78,20 +78,21 @@ define(['app', 'livesocket'], function (app) {
 		}
 
 		// Two quick clicks (or taps) on the same button send only one command: after the first one the icon is redrawn
-		// with the opposite command, so the second click would undo it. After Set or X in the setpoint popup, the popup is
-		// gone and the second click would reach the device under it.
-		var lastClick = { time: 0, x: 0, y: 0, button: null, outsidePlan: false };
+		// with the opposite command, so the second click would undo it. A second click right next to one that was not on a
+		// button is ignored too: a double tap that drifts onto an icon, or Set or X in the setpoint popup, which is gone
+		// by then so that the second click would reach the device under it.
+		var lastClick = { time: 0, x: 0, y: 0, button: null };
 		function FPclick(e) {
 			var button = commandButton(e.target);
 			if (button != null && (e.timeStamp - lastClick.time < 500)) {
 				var near = (Math.abs(e.clientX - lastClick.x) < 50) && (Math.abs(e.clientY - lastClick.y) < 50);
-				if (button == lastClick.button || (lastClick.outsidePlan && near)) {
+				if (button == lastClick.button || (lastClick.button == null && near)) {
 					e.stopPropagation();
 					Device.popupCancelDelay();
 					return;
 				}
 			}
-			lastClick = { time: e.timeStamp, x: e.clientX, y: e.clientY, button: button, outsidePlan: $(e.target).closest('#fpwrapper').length == 0 };
+			lastClick = { time: e.timeStamp, x: e.clientX, y: e.clientY, button: button };
 		};
 		// the page waits for the answer to a command, so the time is counted from the end of the first click
 		function FPclickDone(e) {
