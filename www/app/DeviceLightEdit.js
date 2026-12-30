@@ -473,7 +473,7 @@ define(['app', 'icons/dzIconPicker', 'components/rgbw-picker/RgbwPicker'], funct
         }
     });
 
-    app.controller('DeviceLightEditController', function ($timeout, $routeParams, $window, domoticzApi, deviceApi, dzApiHelper) {
+    app.controller('DeviceLightEditController', function ($q, $timeout, $routeParams, $window, domoticzApi, deviceApi, dzApiHelper) {
         var vm = this;
         var $element = $('.js-view:last');
 
@@ -701,19 +701,23 @@ define(['app', 'icons/dzIconPicker', 'components/rgbw-picker/RgbwPicker'], funct
 					return response.result || []
 				})
 		}
+		// Only the roomplan rows: reloading the page would lose unsaved changes
+		function reloadDevicePlans() {
+			return deviceApi.getDeviceInfo(vm.deviceIdx).then(function (device) {
+				vm.device.PlanIDs = device.PlanIDs;
+			});
+		}
 		function removeDeviceFromPlan(deviceIdx, planId) {
-			return getPlanDevices(planId).then(function(devices) {
-				Object.keys(devices).forEach(function(key) {
-					if(devices[key]['devidx'] == deviceIdx) {
-						return dzApiHelper.checkAdminPermissions().then(function () {
-							return domoticzApi.sendCommand('deleteplandevice', {
-								idx: parseInt(devices[key]['idx']),
-							}).then(function () {
-								$window.location.reload();
-							});
-						});
-					}
-				});
+			return dzApiHelper.checkAdminPermissions().then(function () {
+				return getPlanDevices(planId).then(function (devices) {
+					// A scene can have the same idx as the device
+					var entries = Object.values(devices).filter(function (entry) {
+						return entry.devidx == deviceIdx && entry.type == 0;
+					});
+					return $q.all(entries.map(function (entry) {
+						return domoticzApi.sendCommand('deleteplandevice', { idx: parseInt(entry.idx) });
+					}));
+				}).finally(reloadDevicePlans); // also after an error, a part can have been removed
 			});
 		}
 		function addDeviceToPlan() {
@@ -722,9 +726,7 @@ define(['app', 'icons/dzIconPicker', 'components/rgbw-picker/RgbwPicker'], funct
 					idx: vm.device.PlanID,
 					activeidx: vm.deviceIdx,
 					activetype: 0
-				}).then(function () {
-                    $window.location.reload();
-                });
+				}).finally(reloadDevicePlans);
 			});
 		}
     });

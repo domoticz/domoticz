@@ -250,7 +250,7 @@
                             </tr>
                          </thead>
                          <tbody>
-                            <tr role="row" ng-class="$even ? 'odd' : 'even'" ng-repeat="items in ::vm.device.PlanIDs">
+                            <tr role="row" ng-class="$even ? 'odd' : 'even'" ng-repeat="items in vm.device.PlanIDs track by $index">
                                <td>{{ items }}</td>
                                <td ng-repeat="i in ::vm.planIDsOptions" ng-if="items == i.value">{{ i.label }}</td>
                                <td ng-if="items == 0"><span data-i18n="No roomplan assigned"></span></td>
