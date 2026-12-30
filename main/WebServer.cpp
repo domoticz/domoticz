@@ -983,6 +983,37 @@ namespace http
 			return (std::atoi(result[0][1].c_str()) > 0);
 		}
 
+		std::set<uint64_t> CWebServer::GetEnergyDashboardDeviceIdxs()
+		{
+			std::set<uint64_t> idxs;
+			std::string szESettings;
+			Json::Value jSettings;
+			if (!m_sql.GetPreferencesVar("ESettings", szESettings) || !ParseJSon(szESettings, jSettings) || !jSettings.isObject())
+				return idxs;
+
+			auto add = [&idxs](const Json::Value& jIdx) {
+				if (jIdx.isInt() && (jIdx.asInt() > 0))
+					idxs.insert(static_cast<uint64_t>(jIdx.asInt()));
+			};
+			for (const char* szKey : { "idP1", "idGas", "idWater", "idSolar", "idBatteryWatt", "idBatterySoc", "idBatteryVolt", "idBatteryEnergyIn", "idBatteryEnergyOut",
+				"idTextSensor", "idOutsideTempSensor", "idExtra1", "idExtra2", "idExtra3" })
+				add(jSettings[szKey]);
+			for (const auto& jIdx : jSettings["idAirco"])
+				add(jIdx);
+			return idxs;
+		}
+
+		bool CWebServer::CheckIdxReadAccess(WebEmSession& session, const std::string& Idx)
+		{
+			if (session.rights == URIGHTS_ADMIN)
+				return true;
+			// Digits only, so this and the handler's own parsing see the same device
+			if (!Idx.empty() && (Idx.size() <= 18) && (Idx.find_first_not_of("0123456789") == std::string::npos)
+				&& (GetEnergyDashboardDeviceIdxs().count(std::strtoull(Idx.c_str(), nullptr, 10)) != 0))
+				return true;
+			return CheckIdxAccess(session, Idx);
+		}
+
 		void CWebServer::ReloadSecuritySettings()
 		{
 			if (m_pWebEm == nullptr)
@@ -1759,21 +1790,26 @@ namespace http
 				if (!rowid.empty())
 				{
 					//_log.Log(LOG_STATUS, "Getting device with id: %s for user %lu", rowid.c_str(), m_users[iUser].ID);
+					// Devices asked for by idx include those of the Energy Dashboard, so its pages work for every user
+					std::string szEnergyIdxs;
+					for (const uint64_t idx : GetEnergyDashboardDeviceIdxs())
+						szEnergyIdxs += (szEnergyIdxs.empty() ? "" : ",") + std::to_string(idx);
 					result = m_sql.safe_query("SELECT A.ID, A.DeviceID, A.Unit, A.Name, A.Used,"
 						" A.Type, A.SubType, A.SignalLevel, A.BatteryLevel,"
-						" A.nValue, A.sValue, A.LastUpdate, B.Favorite,"
+						" A.nValue, A.sValue, A.LastUpdate, IFNULL(B.Favorite,0),"
 						" A.SwitchType, A.HardwareID, A.AddjValue,"
 						" A.AddjMulti, A.AddjValue2, A.AddjMulti2,"
 						" A.LastLevel, A.CustomImage, A.StrParam1,"
 						" A.StrParam2, A.Protected, IFNULL(C.XOffset,0),"
 						" IFNULL(C.YOffset,0), IFNULL(C.PlanID,0), A.Description,"
 						" A.Options, A.Color, A.Icon "
-						"FROM DeviceStatus as A, SharedDevices as B "
+						"FROM DeviceStatus as A "
+						"LEFT OUTER JOIN SharedDevices as B ON (B.DeviceRowID==A.ID) AND (B.SharedUserID==%lu) "
 						"LEFT OUTER JOIN DeviceToPlansMap as C ON (C.DeviceRowID==A.ID) AND (C.DevSceneType==0) "
-						"WHERE (B.DeviceRowID==A.ID)"
-						" AND (B.SharedUserID==%lu) AND (A.ID IN (%q))"
+						"WHERE (A.ID IN (%q))"
+						" AND ((B.DeviceRowID IS NOT NULL) OR (A.ID IN (%q)))"
 						" ORDER BY A.ID",
-						m_users[iUser].ID, rowid.c_str());
+						m_users[iUser].ID, rowid.c_str(), szEnergyIdxs.c_str());
 				}
 				else if ((!planID.empty()) && (planID != "0"))
 					result = m_sql.safe_query("SELECT A.ID, A.DeviceID, A.Unit, A.Name, A.Used,"

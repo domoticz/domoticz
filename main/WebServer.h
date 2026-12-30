@@ -132,6 +132,10 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 	// the visible device idxs (possibly none).
 	bool GetUserVisibleDevices(const std::string &username, _eUserRights rights, std::set<uint64_t> &visibleIdxs);
 	bool IsDeviceVisibleToUser(const std::string &username, _eUserRights rights, uint64_t idx);
+	// The devices chosen in the Energy Dashboard settings: every user may read these, shared or not
+	static std::set<uint64_t> GetEnergyDashboardDeviceIdxs();
+	// CheckIdxAccess for commands that only read a device's history: also allows the Energy Dashboard devices
+	bool CheckIdxReadAccess(WebEmSession &session, const std::string &Idx);
 	static bool ResolveSharedDevicesUser(const std::string &username, unsigned long &userID, bool &bAllVisible);
 
 	// SessionStore interface

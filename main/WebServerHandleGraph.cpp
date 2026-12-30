@@ -44,7 +44,7 @@ namespace http
 
 			// Check the raw idx string: Cmd_GetCosts and the graph queries read it again, and
 			// a value that parses differently there must not pass the share check.
-			if (!CheckIdxAccess(session, request::findValue(&req, "idx")))
+			if (!CheckIdxReadAccess(session, request::findValue(&req, "idx")))
 				return;
 
 			GraphContext ctx;

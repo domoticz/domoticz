@@ -3726,7 +3726,7 @@ namespace http
 			std::string idx = request::findValue(&req, "idx");
 			if (idx.empty())
 				return;
-			if (!CheckIdxAccess(session, idx))
+			if (!CheckIdxReadAccess(session, idx))
 				return;
 
 			char szTmp[100];

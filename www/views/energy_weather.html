@@ -3,7 +3,7 @@
 		<h1 data-i18n="Energy vs Weather">Energy vs Weather</h1>
 	</div>
 
-	<div ng-if="problem" class="alert alert-info">{{ problem }} <a href="#Setup" data-i18n="Settings">Settings</a></div>
+	<div ng-if="problem" class="alert alert-info">{{ problem }} <a href="#Setup" has-permission="Admin" data-i18n="Settings">Settings</a></div>
 
 	<div ng-show="!problem">
 		<style>
