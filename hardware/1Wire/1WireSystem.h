@@ -25,6 +25,8 @@ public:
   virtual int GetWiper(const _t1WireDevice &device) const = 0;
   virtual void StartSimultaneousTemperatureRead() = 0;
   virtual void PrepareDevices() = 0;
+  // true when GetDevices() can return more devices later on
+  virtual bool FindsNewDevices() const { return false; }
 
 	C1Wire *m_p1WireBase = nullptr;
 };

@@ -131,28 +131,41 @@ bool IsTemperatureValid(_e1WireFamilyType deviceFamily, float temperature)
 
 void C1Wire::SensorThread()
 {
-	int pollIterations = 1, pollPeriod, afterIterations = 0, i;
+	const bool bRescan = m_system->FindsNewDevices();
 
 	BuildSensorList();
 	m_bSensorFirstTime = true;
 
-	if (m_sensors.empty())
+	if (m_sensors.empty() && !bRescan)
 		return; // quit if no sensors
-
-	pollPeriod = (int)(m_sensorThreadPeriod / m_sensors.size());
-
-	if (pollPeriod > 1000)
-	{
-		pollIterations = pollPeriod / 1000;
-		pollPeriod = 1000;
-		afterIterations = (int)((m_sensorThreadPeriod / 1000) - (pollIterations * m_sensors.size()));
-	}
 
 	// initial small delay
 	sleep_milliseconds(1000);
 
+	bool bFirstRound = true;
 	while (!IsStopRequested(0))
 	{
+		// A sensor can be connected after the hardware was started
+		if (bRescan && !bFirstRound)
+			BuildSensorList();
+		bFirstRound = false;
+
+		if (m_sensors.empty())
+		{
+			IsStopRequested(m_sensorThreadPeriod); // no sensors yet, look again in the next round
+			continue;
+		}
+
+		int pollIterations = 1, afterIterations = 0, i;
+		int pollPeriod = (int)(m_sensorThreadPeriod / m_sensors.size());
+
+		if (pollPeriod > 1000)
+		{
+			pollIterations = pollPeriod / 1000;
+			pollPeriod = 1000;
+			afterIterations = (int)((m_sensorThreadPeriod / 1000) - (pollIterations * m_sensors.size()));
+		}
+
 		if (m_sensors.size() > 2)
 		{
 			m_system->StartSimultaneousTemperatureRead(); // this can take upto 1sec
@@ -352,7 +365,8 @@ void C1Wire::BuildSensorList() {
 	}
 	devices.clear();
 
-	m_sql.UpdatePreferencesVar("1-Wire-version", 1);
+	if (!n1wireVersion)
+		m_sql.UpdatePreferencesVar("1-Wire-version", 1);
 
 }
 
