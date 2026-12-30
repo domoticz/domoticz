@@ -662,3 +662,10 @@
     }
     
 }
+
+/* the wide dashboard lines up a horizontal menu, which this theme part does not have */
+@media (min-width: 768px) {
+	body:has(.dz-dash-wide) .navbar.navbar-fixed-top .container {
+		padding: 0;
+	}
+}
