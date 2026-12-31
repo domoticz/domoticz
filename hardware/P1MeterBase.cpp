@@ -802,6 +802,10 @@ bool P1MeterBase::MatchLine()
 #endif
 				}
 
+				// Most meters send kWh and kW, but for example the Sagemcom T210-D-r (Austria) sends Wh and W
+				const size_t uPos = vString.find_first_not_of("0123456789.");
+				const float unitFactor = ((uPos != std::string::npos) && (vString.compare(uPos, 2, "*W") == 0)) ? 1.0F : 1000.0F;
+
 				unsigned long temp_usage = 0;
 				float temp_volt = 0;
 				float temp_ampere = 0;
@@ -886,7 +890,7 @@ bool P1MeterBase::MatchLine()
 					m_p1_mbus_channel = l_buffer[2];
 					break;
 				case P1TYPE_POWERUSAGE:
-					temp_usage = (unsigned long)std::llround(std::stod(sValue) * 1000.0);
+					temp_usage = (unsigned long)std::llround(std::stod(sValue) * unitFactor);
 					if (l_buffer[8] == 0x30)
 						m_total_usage = temp_usage; // total of all tariffs
 					else if (l_buffer[8] == 0x31)
@@ -895,7 +899,7 @@ bool P1MeterBase::MatchLine()
 						UpdateEnergyCounter(m_power.powerusage2, temp_usage);
 					break;
 				case P1TYPE_POWERDELIV:
-					temp_usage = (unsigned long)std::llround(std::stod(sValue) * 1000.0);
+					temp_usage = (unsigned long)std::llround(std::stod(sValue) * unitFactor);
 					if (l_buffer[8] == 0x30)
 						m_total_deliv = temp_usage;
 					else if (l_buffer[8] == 0x31)
@@ -918,12 +922,12 @@ bool P1MeterBase::MatchLine()
 				}
 				break;
 				case P1TYPE_USAGECURRENT:
-					temp_usage = (unsigned long)(std::stof(sValue) * 1000.0F); // Watt
+					temp_usage = (unsigned long)(std::stof(sValue) * unitFactor); // Watt
 					if (temp_usage < P1MAXTOTALPOWER)
 						m_power.usagecurrent = temp_usage;
 					break;
 				case P1TYPE_DELIVCURRENT:
-					temp_usage = (unsigned long)(std::stof(sValue) * 1000.0F); // Watt;
+					temp_usage = (unsigned long)(std::stof(sValue) * unitFactor); // Watt;
 					if (temp_usage < P1MAXTOTALPOWER)
 						m_power.delivcurrent = temp_usage;
 					break;
@@ -991,32 +995,32 @@ bool P1MeterBase::MatchLine()
 					}
 					break;
 				case P1TYPE_POWERUSEL1:
-					temp_power = std::stof(sValue) * 1000.0F;
+					temp_power = std::stof(sValue) * unitFactor;
 					if (temp_power < P1MAXPHASEPOWER)
 						m_powerusel1 = temp_power; //Power Used L1;
 					break;
 				case P1TYPE_POWERUSEL2:
-					temp_power = std::stof(sValue) * 1000.0F;
+					temp_power = std::stof(sValue) * unitFactor;
 					if (temp_power < P1MAXPHASEPOWER)
 						m_powerusel2 = temp_power; //Power Used L2;
 					break;
 				case P1TYPE_POWERUSEL3:
-					temp_power = std::stof(sValue) * 1000.0F;
+					temp_power = std::stof(sValue) * unitFactor;
 					if (temp_power < P1MAXPHASEPOWER)
 						m_powerusel3 = temp_power; //Power Used L3;
 					break;
 				case P1TYPE_POWERDELL1:
-					temp_power = std::stof(sValue) * 1000.0F;
+					temp_power = std::stof(sValue) * unitFactor;
 					if (temp_power < P1MAXPHASEPOWER)
 						m_powerdell1 = temp_power; //Power Used L1;
 					break;
 				case P1TYPE_POWERDELL2:
-					temp_power = std::stof(sValue) * 1000.0F;
+					temp_power = std::stof(sValue) * unitFactor;
 					if (temp_power < P1MAXPHASEPOWER)
 						m_powerdell2 = temp_power; //Power Used L2;
 					break;
 				case P1TYPE_POWERDELL3:
-					temp_power = std::stof(sValue) * 1000.0F;
+					temp_power = std::stof(sValue) * unitFactor;
 					if (temp_power < P1MAXPHASEPOWER)
 						m_powerdell3 = temp_power; //Power Used L3;
 					break;

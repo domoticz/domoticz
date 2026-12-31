@@ -64,7 +64,8 @@ write the short log.
 interface" hardware and checks that the stored counters and the shown usage and
 delivery match the meter. It covers meters that send a counter per tariff
 (Netherlands, Belgium), only the total (Luxembourg) or both (Hungary,
-Lithuania). One case is a complete Hungarian telegram with its long text message.
+Lithuania), and meters that send Wh and W instead of kWh and kW (Austria). One case
+is a complete Hungarian telegram with its long text message.
 
 ```
 python test/python/test_p1_meter.py msbuild/x64/Debug/domoticz.exe

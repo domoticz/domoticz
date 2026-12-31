@@ -9,6 +9,8 @@ A telegram can hold the energy counters in different ways:
     1-0:1.8.2).
   - Luxembourg sends only the total of all tariffs (1-0:1.8.0).
   - Hungary and Lithuania send the total and up to four tariff counters.
+  - Austria (Sagemcom T210-D-r) sends the total and two tariff counters, in Wh and W
+    instead of kWh and kW.
 
 Domoticz stores two usage and two delivery counters and shows their sum. This
 script plays telegrams of each kind to the "P1 Smart Meter with LAN interface"
@@ -53,6 +55,7 @@ HUNGARY_FULL = [
 ]
 
 # (label, header lines, [(energy lines, expected "usage1;usage2;deliv1;deliv2" in Wh), ...])
+# With lines for the current power, the expected values also have "usage;delivery" in W
 CASES = [
     ("Netherlands, two tariffs", ["1-3:0.2.8(50)"], [
         (["1-0:1.8.1(002130.115*kWh)", "1-0:1.8.2(000245.467*kWh)",
@@ -95,6 +98,14 @@ CASES = [
         (["1-0:1.8.0(000722.325*kWh)", "1-0:1.8.1(000398.656*kWh)", "1-0:1.8.2(000323.669*kWh)",
           "1-0:1.8.3(000000.000*kWh)", "1-0:1.8.4(000000.000*kWh)",
           "1-0:2.8.0(000010.750*kWh)"], (398656, 323669, 10750, 0)),
+    ]),
+    ("Austria, Wh and W", ["1-3:0.2.8(50)"], [
+        (["1-0:1.8.0(000201282*Wh)", "1-0:1.8.1(000134904*Wh)", "1-0:1.8.2(000066378*Wh)", "1-0:1.7.0(000000274*W)",
+          "1-0:2.8.0(000320908*Wh)", "1-0:2.8.1(000317131*Wh)", "1-0:2.8.2(000003777*Wh)", "1-0:2.7.0(000000000*W)"],
+         (134904, 66378, 317131, 3777, 274, 0)),
+        (["1-0:1.8.0(000201283*Wh)", "1-0:1.8.1(000134905*Wh)", "1-0:1.8.2(000066378*Wh)", "1-0:1.7.0(000000000*W)",
+          "1-0:2.8.0(000321158*Wh)", "1-0:2.8.1(000317381*Wh)", "1-0:2.8.2(000003777*Wh)", "1-0:2.7.0(000003996*W)"],
+         (134905, 66378, 317381, 3777, 0, 3996)),
     ]),
     # Domoticz has two counters: everything that is not tariff 2 is in the first one
     ("Lithuania, four tariffs", [], [
@@ -148,7 +159,10 @@ def crc16(data):
 
 
 def telegram(header, energy):
-    lines = ["/TST5DOMOTICZ-TEST", ""] + header + energy + ["1-0:1.7.0(00.500*kW)", "1-0:2.7.0(00.000*kW)", "!"]
+    lines = ["/TST5DOMOTICZ-TEST", ""] + header + energy
+    if not any(line.startswith("1-0:1.7.0") for line in lines):
+        lines += ["1-0:1.7.0(00.500*kW)", "1-0:2.7.0(00.000*kW)"]
+    lines.append("!")
     data = "\r\n".join(lines).encode("latin-1")
     return data + b"%04X\r\n" % crc16(data)
 
@@ -209,7 +223,7 @@ def wait_for_counters(domo, hw_idx, expected, timeout=12):
     while time.time() < deadline:
         idx = find_p1_device(domo, hw_idx)
         dev = get_device(domo, idx) if idx is not None else None
-        if dev and dev.get("Data", "").split(";")[:4] == [str(v) for v in expected]:
+        if dev and dev.get("Data", "").split(";")[:len(expected)] == [str(v) for v in expected]:
             break
         time.sleep(0.5)
     return dev or {}
@@ -250,9 +264,9 @@ def main():
             for (label, header, readings), (meter, hw_idx) in zip(CASES, meters):
                 expected = readings[step][1]
                 dev = wait_for_counters(domo, hw_idx, expected)
-                usage1, usage2, deliv1, deliv2 = expected
+                usage1, usage2, deliv1, deliv2 = expected[:4]
                 check(label, name + ", counters", ";".join(str(v) for v in expected),
-                      ";".join(dev.get("Data", "").split(";")[:4]))
+                      ";".join(dev.get("Data", "").split(";")[:len(expected)]))
                 check(label, name + ", usage", "%.3f" % ((usage1 + usage2) / 1000), dev.get("Counter"))
                 check(label, name + ", delivery", "%.3f" % ((deliv1 + deliv2) / 1000), dev.get("CounterDeliv"))
 
