@@ -822,7 +822,10 @@ define([
 			}
 
 			function init() {
-				fitObserver.observe($element[0], { childList: true, subtree: true, characterData: true });
+				// The phone view creates its dashboard only after the devices are loaded, there is nothing to fit there
+				if ($element[0]) {
+					fitObserver.observe($element[0], { childList: true, subtree: true, characterData: true });
+				}
 				// Setup window resize handler
 				$(window).on('resize.dashDesktop', function () {
 					$scope.ResizeDimSliders();
