@@ -61,6 +61,7 @@ Version 2026.xxxx
 - Fixed: Charts, the Hourly Energy Usage chart of energy devices no longer shows 'Watt' behind every value of the y-axis; the values are Wh (#7151)
 - Fixed: Charts, the previous year graph of P1 meters now includes the price
 - Fixed: Charts, with the browser in another timezone than the server the log charts no longer cut off the newest hours or show a false missing-data band, and they refresh every 5 minutes again when the browser is ahead of the server (#7189, thanks dwmw2)
+- Fixed: Counters, today's usage of a kWh meter showed a huge negative value when the Energy divider in the settings was 1; an energy divider that is not a whole number (for example "1.000") is no longer accepted as 1 but reset to 1000
 - Fixed: Current meters, a malformed stored value no longer aborts the short log update, the record is skipped and logged
 - Fixed: Current/Energy (CM180i), the Log page opens again and the chart shows the unit (A or W) of the chosen display type (#7197)
 - Fixed: Dashboard Dynamic, a Temperature + Humidity + Barometer sensor seeded from the favorites now gets a proper Barometer widget (pressure, forecast and a link to the barometer trend log) in the Weather section instead of a duplicate of its Temperature card; a standalone barometer is seeded as a Barometer widget as well (#7195)
@@ -187,6 +188,7 @@ Version 2026.xxxx
 - Fixed: WebUI, the English labels that showed as internal names are readable again
 - Fixed: WebUI, the items of the Custom menu are sorted alphabetically; on Linux they appeared in directory order (#7171)
 - Fixed: WebUI, the lines of a multi-line Text device now line up next to the icon in the Utility widgets (#7040)
+- Fixed: WebUI, the login page no longer asks for the icon stylesheets before you are signed in, which gave a 401 in the log for every visit from outside the trusted network
 - Fixed: WebUI, the Total Year graph of a Managed Counter with a custom unit now shows that unit instead of kWh; the Comparing graph already did (#7229)
 - Fixed: WebUI, the update page showed "Service is restarting" twice
 - Fixed: WebUI, the web pages keep their old device states after a lost connection
