@@ -1,15 +1,8 @@
 name: build last version
 
 on:
-  workflow_dispatch:
-  release:
-    types: [created]
-    paths-ignore:
-      - 'msbuild/**'
-      - '.github/**'
-      - 'tools/**'
-      - '**.md'
-      - '**.txt'
+  push:
+    branches: [ci-test-build-arch]
 
 #used for both X86 and qemu, require to rebuild the github packages via a manual workflow_dispatch
 env:
@@ -37,7 +30,7 @@ jobs:
 
     steps:
     - name : Checkout
-      if: ${{ github.event_name != 'workflow_dispatch' }}
+      if: ${{ github.event_name != 'never' }}
       uses: actions/checkout@v7.0.1
       with:
         persist-credentials: false
@@ -49,7 +42,7 @@ jobs:
       run: git -C src submodule update --init --remote --force
 
     - name : Build system (x86_64)
-      if: ${{ ( contains(matrix.qemu_arch, 'x86') && github.event_name != 'workflow_dispatch' ) }}
+      if: ${{ ( contains(matrix.qemu_arch, 'x86') && github.event_name != 'never' ) }}
       run: |
         sudo timedatectl set-timezone Europe/Amsterdam
         sudo apt-get update
@@ -67,7 +60,7 @@ jobs:
         sudo ./b2 install threading=multi link=static --with-thread --with-system --with-chrono >> /dev/null 2>&1
 
     - name : Build domoticz (x86_64)
-      if: ${{ ( contains(matrix.qemu_arch, 'x86') && github.event_name != 'workflow_dispatch' ) }}
+      if: ${{ ( contains(matrix.qemu_arch, 'x86') && github.event_name != 'never' ) }}
       run: |
         cd $GITHUB_WORKSPACE/src
         cmake -DCMAKE_BUILD_TYPE=Release CMakeLists.txt
@@ -118,7 +111,7 @@ jobs:
           echo "System built successfully"
 
     - name: Build domoticz (qemu)
-      if: ${{ ( !contains(matrix.qemu_arch, 'x86') && github.event_name != 'workflow_dispatch' ) }}
+      if: ${{ ( !contains(matrix.qemu_arch, 'x86') && github.event_name != 'never' ) }}
       uses: uraimo/run-on-arch-action@v3.3
       with:
         arch: ${{ matrix.qemu_arch }}
@@ -165,7 +158,7 @@ jobs:
 
     # Packaging
     - name: package domoticz
-      if: ${{ ( github.event_name != 'workflow_dispatch' ) }}
+      if: ${{ ( github.event_name != 'never' ) }}
       run: |
         cd $GITHUB_WORKSPACE
         sudo chown -R $(whoami): ./src
@@ -173,12 +166,3 @@ jobs:
         mkdir package
         tar czf package/domoticz_linux_${{ matrix.appimage_arch }}.tgz domoticz History.txt License.txt domoticz.sh server_cert.pem updatebeta updaterelease www/ scripts/ Config/ dzVents/
         shasum -a 256 package/domoticz_linux_${{ matrix.appimage_arch }}.tgz > package/domoticz_linux_${{ matrix.appimage_arch }}.tgz.sha256sum
-
-      # Artifact upload
-    - name: Upload asset
-      if: ${{ github.event_name != 'workflow_dispatch' }}
-      uses: softprops/action-gh-release@v3.1.0
-      with:
-        files: |
-          src/package/domoticz_linux_${{ matrix.appimage_arch }}.tgz
-          src/package/domoticz_linux_${{ matrix.appimage_arch }}.tgz.sha256sum
