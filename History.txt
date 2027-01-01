@@ -1,4 +1,4 @@
-Version 2026.xxxx
+Version 2027.1 (January 1st 2027)
 - Added: Blockly, Math, Text and Lists blocks can be used in event conditions, for example to round a value, compare the length of a text or check whether a list is empty; an event with an empty input is refused when saving instead of generating invalid Lua (#7071)
 - Added: Dashboard Dynamic, Quick Stat now shows today's value next to the total for counter devices (#7146)
 - Added: Dashboard Dynamic, the grid now has 24 columns so widgets can be made smaller, and the Device widget has a Compact option (icon, name and value) that can be as small as 2 columns by 2 rows. Existing dashboards keep their layout and are stored in the new format when saved. A dashboard also remembers the width it was designed at, and on a narrower screen such as a tablet it is shown smaller as a whole (down to 60 %) instead of squeezing the columns and cutting off text (#7191)
