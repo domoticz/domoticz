@@ -6,7 +6,7 @@ on:
 
 #used for both X86 and qemu, require to rebuild the github packages via a manual workflow_dispatch
 env:
-  Vcmake: 3.26.3
+  Vcmake: 4.1.2
   Vboost: 1.83.0
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
@@ -101,7 +101,7 @@ jobs:
               cd ..;
               ;;
             esac
-          wget --no-check-certificate https://boostorg.jfrog.io/artifactory/main/release/"${{ env.Vboost }}"/source/boost_"${{ env.Vboost_ }}".tar.gz >> /dev/null 2>&1
+          wget --no-check-certificate https://archives.boost.io/release/"${{ env.Vboost }}"/source/boost_"${{ env.Vboost_ }}".tar.gz >> /dev/null 2>&1
           tar xfz boost_"${{ env.Vboost_ }}".tar.gz
           cd boost_"${{ env.Vboost_ }}"/
           ./bootstrap.sh
@@ -143,7 +143,7 @@ jobs:
               cd ..;
               ;;
             esac
-          wget --no-check-certificate https://boostorg.jfrog.io/artifactory/main/release/"${{ env.Vboost }}"/source/boost_"${{ env.Vboost_ }}".tar.gz >> /dev/null 2>&1
+          wget --no-check-certificate https://archives.boost.io/release/"${{ env.Vboost }}"/source/boost_"${{ env.Vboost_ }}".tar.gz >> /dev/null 2>&1
           tar xfz boost_"${{ env.Vboost_ }}".tar.gz
           cd boost_"${{ env.Vboost_ }}"/
           ./bootstrap.sh
