@@ -6,7 +6,7 @@ workflows:
     '.github/workflows/beta-native-build.yml': []
     '.github/workflows/build_arch.yml':
         - 'actions/checkout@v7.0.1'
-        - 'softprops/action-gh-release@v3.0.6'
+        - 'softprops/action-gh-release@v3.1.0'
         - 'uraimo/run-on-arch-action@v3.3'
     '.github/workflows/development.yml':
         - 'actions/checkout@v7.0.1'
@@ -79,9 +79,9 @@ dependencies:
         commit: 'sha1-fd55a6f3b34392fa83fde1454582407d8c714123'
         owner_id: 968310
         repo_id: 221318382
-    'softprops/action-gh-release@v3.0.6':
-        ref: 'v3.0.6'
-        commit: 'sha1-76df9a0d4636bcedaa4271df5a97749b18adabf5'
+    'softprops/action-gh-release@v3.1.0':
+        ref: 'v3.1.0'
+        commit: 'sha1-b8fc24e13ab96efed5a0dd7ec0e96411a26065e3'
         owner_id: 2242
         repo_id: 204253808
     'uraimo/run-on-arch-action@v3.3':
