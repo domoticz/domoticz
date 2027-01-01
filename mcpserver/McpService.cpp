@@ -3466,15 +3466,20 @@ namespace mcp		// Model Context Protocol
 
 	bool getDeviceByName(const std::string &sDeviceName, Json::Value &device)
 	{
-		Json::Value jsonDevices;
-		McpGetJSonDevices(jsonDevices, "true", "", "", "", "", "", false, false, false, 0, "");
-
-		for (const auto &dev : jsonDevices["result"])
+		// Devices of disabled hardware are found by idx, so find them by name too. Only when no
+		// enabled device has the name: a command by name must not move to a disabled namesake.
+		for (const bool bDisplayDisabled : { false, true })
 		{
-			if (dev.isObject() && dev.isMember("Name") && dev["Name"].asString() == sDeviceName)
+			Json::Value jsonDevices;
+			McpGetJSonDevices(jsonDevices, "true", "", "", "", "", "", false, bDisplayDisabled, false, 0, "");
+
+			for (const auto &dev : jsonDevices["result"])
 			{
-				device = dev;
-				return true;
+				if (dev.isObject() && dev.isMember("Name") && dev["Name"].asString() == sDeviceName)
+				{
+					device = dev;
+					return true;
+				}
 			}
 		}
 		return false;
