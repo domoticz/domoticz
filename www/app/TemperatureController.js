@@ -765,6 +765,7 @@ define(['app', 'livesocket', 'widgets/dzBar', 'widgets/dzRoomPlanEditor'], funct
 							if (window.myglobals.ismobileint == false) {
 								$element.draggable({
 									helper: 'clone',
+									distance: 10,
 									opacity: 0.7,
 									zIndex: 1000,
 									revert: 'invalid',

@@ -151,6 +151,7 @@
 								if (window.myglobals.ismobileint == false) {
 									$element.find('.span4').draggable({
 										helper: 'clone',
+										distance: 10,
 										opacity: 0.7,
 										zIndex: 1000,
 										revert: 'invalid',

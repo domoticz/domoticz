@@ -740,8 +740,8 @@ define(['app'], function (app) {
 							});
 						}
 						// Add Drag and Drop handler
-						$('.DeviceIcon').draggable()
-							.bind('drag', function (event, ui) {
+						$('.DeviceIcon').draggable().off('.floorplanedit')
+							.bind('drag.floorplanedit', function (event, ui) {
 								// update coordinates manually, since top/left style props don't work on SVG
 								var parent = event.target.parentNode;
 								if (parent) {
@@ -777,14 +777,16 @@ define(['app'], function (app) {
 */									
 								}
 							})
-							.bind('dragstop', function (event, ui) {
+							.bind('dragstop.floorplanedit', function (event, ui) {
 								event.target.style.display = "inline";
 							});
 
+						$interval.cancel($scope.mytimer);
 						$scope.mytimer = $interval(function () {
 							RefreshDevices();
 						}, 10000);
 					}, function errorCallback(response) {
+						$interval.cancel($scope.mytimer);
 						$scope.mytimer = $interval(function () {
 							RefreshDevices();
 						}, 10000);

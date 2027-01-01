@@ -92,6 +92,15 @@ function getIconService() {
 
 // Rebuilds every device already on the plan from the item data kept in the page.
 function redrawStoredDevices() {
+    // the editor has to redraw them itself, so they can still be moved
+    if (($("#floorplaneditor").length != 0) && (typeof RefreshDevices == 'function')) {
+        // a redraw puts the icons back where they are saved, so leave unsaved moves alone
+        if (!$('#activeplanupdate').hasClass('btnstyle3')) {
+            window.myglobals.LastUpdate = 0;
+            RefreshDevices();
+        }
+        return;
+    }
     var nodes = document.querySelectorAll('[id$="_Data"]');
     for (var i = 0; i < nodes.length; i++) {
         var target = nodes[i].getAttribute('id').replace(/_Data$/, '');
@@ -589,6 +598,7 @@ function Device(item) {
         this.devSceneType = ((item.Type == 'Scene') || (item.Type == 'Group')) ? 1 : 0;
         this.subtype = item.SubType;
         this.showIcon = (typeof item.ShowIcon != 'undefined') ? item.ShowIcon : '1';
+        this.showStatusText = (typeof item.ShowStatusText != 'undefined') ? item.ShowStatusText : '1';
         this.status = (typeof item.Status == 'undefined') ? '' : item.Status;
         this.lastupdate = item.LastUpdate;
         this.protected = item.Protected;
@@ -719,7 +729,7 @@ function Device(item) {
     this.drawIcon = function (parent) {
         var el;
         //Draw device values if option(s) is turned on
-        if ((this.showStatus == true) && (this.smallStatus.length > 0)) {
+        if ((this.showStatus == true) && (this.showStatusText != '0') && (this.smallStatus.length > 0)) {
             var nbackcolor = "var(--dz-status-normal)";
             if (this.protected == true) {
                 nbackcolor = "var(--dz-status-protected)";
@@ -772,7 +782,7 @@ function Device(item) {
             $(document.getElementById(this.uniquename + "_Tile")).hide();  // a Text device that was emptied
         }
 
-        if (this.subtype == 'Text' && this.showIcon == '0') {
+        if (this.subtype == 'Text' && this.showIcon == '0' && this.moveable != true) {  // the editor needs the icon to move it
             var existing = document.getElementById(this.uniquename + "_Icon");
             if (existing != undefined) {
                 existing.parentNode.removeChild(existing);

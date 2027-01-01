@@ -2552,6 +2552,8 @@ namespace http
 								lstatus = "Invalid?";
 							}
 						}
+						if ((switchtype == STYPE_Contact) || (switchtype == STYPE_DoorContact))
+							root["result"][ii]["ShowStatusText"] = (options.count("ShowStatusText") && options.at("ShowStatusText") == "0") ? "0" : "1";
 						root["result"][ii]["Data"] = lstatus;
 					}
 					else if (dType == pTypeSecurity1)

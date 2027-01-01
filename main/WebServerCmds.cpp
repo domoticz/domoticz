@@ -6493,6 +6493,7 @@ namespace http
 			std::string EnergyMeterMode = CURLEncode::URLDecode(request::findValue(&req, "EnergyMeterMode"));
 			std::string sDisableAnomalyDetection = request::findValue(&req, "DisableAnomalyDetection");
 			std::string sShowIcon = request::findValue(&req, "ShowIcon");
+			std::string sShowStatusText = request::findValue(&req, "ShowStatusText");
 
 			char szTmp[200];
 
@@ -6699,7 +6700,9 @@ namespace http
 			}
 			bool bNeedShowIcon = (!sShowIcon.empty() && (sShowIcon == "0" || sShowIcon == "1") &&
 				atoi(result[0][0].c_str()) == pTypeGeneral && atoi(result[0][1].c_str()) == sTypeTextStatus);
-			if (!EnergyMeterMode.empty() || !sDisableAnomalyDetection.empty() || bNeedShowIcon)
+			bool bNeedShowStatusText = ((sShowStatusText == "0" || sShowStatusText == "1") &&
+				(switchtype == STYPE_Contact || switchtype == STYPE_DoorContact));
+			if (!EnergyMeterMode.empty() || !sDisableAnomalyDetection.empty() || bNeedShowIcon || bNeedShowStatusText)
 			{
 				auto options = m_sql.GetDeviceOptions(idx);
 				if (!EnergyMeterMode.empty())
@@ -6708,6 +6711,8 @@ namespace http
 					options["DisableAnomalyDetection"] = (sDisableAnomalyDetection == "1") ? "1" : "0";
 				if (bNeedShowIcon)
 					options["ShowIcon"] = sShowIcon;
+				if (bNeedShowStatusText)
+					options["ShowStatusText"] = sShowStatusText;
 				uint64_t ullidx = std::stoull(idx);
 				m_sql.SetDeviceOptions(ullidx, options);
 			}

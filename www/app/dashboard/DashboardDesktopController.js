@@ -340,6 +340,7 @@ define([
 				// Make non-scene widgets draggable (User permission)
 				$element.find(".movable:not([id^=scene_])").draggable({
 					helper: 'clone',
+					distance: 10,
 					opacity: 0.7,
 					zIndex: 1000,
 					revert: 'invalid',
@@ -376,6 +377,7 @@ define([
 				if (permissions.hasPermission("Admin")) {
 					$element.find(".movable[id^=scene_]").draggable({
 						helper: 'clone',
+						distance: 10,
 						opacity: 0.7,
 						zIndex: 1000,
 						revert: 'invalid',
