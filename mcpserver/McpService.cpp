@@ -2961,7 +2961,7 @@ namespace mcp		// Model Context Protocol
 			// in C++ with stdlower_utf8 on both sides (KÜ matches Küche).
 			// Keeps the ORDER BY Name order and stops at 21 rows so the
 			// loader above can report hasMore past the 20-value limit.
-			auto filterByPartial = [&](std::vector<std::vector<std::string>> rows) {
+			auto filterByPartial = [&](const std::vector<std::vector<std::string>> &rows) {
 				std::vector<std::vector<std::string>> filtered;
 				for (const auto &row : rows)
 				{
