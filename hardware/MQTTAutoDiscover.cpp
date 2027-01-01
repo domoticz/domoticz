@@ -2,6 +2,7 @@
 #include "MQTT.h"
 #include "MQTTAutoDiscover.h"
 #include "../main/json_helper.h"
+#include "../main/JinjaLite.h"
 #include "../main/Helper.h"
 #include "../main/HTMLSanitizer.h"
 #include "../main/Logger.h"
@@ -9,9 +10,12 @@
 #include "../main/SQLHelper.h"
 #include "../main/WebServer.h"
 #include "../notifications/NotificationHelper.h"
+#include <cctype>
 #include <iostream>
+#include <mutex>
 #include <set>
 #include <regex>
+#include <boost/algorithm/string/predicate.hpp>
 
 #define PENDING_USER_TIMEOUT_SECONDS 120
 
@@ -87,6 +91,10 @@ MQTTAutoDiscover::MQTTAutoDiscover(const int ID, const std::string& Name, const 
 		if (strarray.size() > 3)
 		{
 			m_TopicDiscoveryPrefix = strarray[3];
+		}
+		if (strarray.size() > 4)
+		{
+			m_bEnableNewDevicesByDefault = (strarray[4] != "0");
 		}
 	}
 	if (m_TopicDiscoveryPrefix.empty())
@@ -174,7 +182,154 @@ void MQTTAutoDiscover::on_disconnect(int rc)
 	MQTT::on_disconnect(rc);
 }
 
+//Templates that are more than a plain key lookup (filters, expressions, {% ... %} statements) are rendered by JinjaLite.
+//CleanValueTemplate keeps the original template behind this prefix.
+//If rendering an expression fails, the legacy interpretation of the template is used instead.
+static const std::string JINJA_TEMPLATE_PREFIX = std::string("\x01") + "JINJA" + "\x01";
+
+static bool IsJinjaTemplate(const std::string& szTemplate)
+{
+	return szTemplate.compare(0, JINJA_TEMPLATE_PREFIX.size(), JINJA_TEMPLATE_PREFIX) == 0;
+}
+
+static std::string GetJinjaSource(const std::string& szTemplate)
+{
+	return szTemplate.substr(JINJA_TEMPLATE_PREFIX.size());
+}
+
+//A received value equals a configured payload, the words true and false in any case (True from a template, true from JSON)
+static bool PayloadMatches(const std::string& szValue, const std::string& szPayload)
+{
+	if (szValue == szPayload)
+		return true;
+	return (boost::iequals(szValue, "true") || boost::iequals(szValue, "false")) && boost::iequals(szValue, szPayload);
+}
+
+//A template that only looks up a key, like: {{ value_json.a.b }}, {{ value_json['a'][0] }} or {{ value }}
+static bool IsPlainKeyTemplate(const std::string& szTemplate)
+{
+	static const std::regex plainRe(R"(^\s*\{\{\s*(value_json(\s*\.\s*\w+|\s*\[\s*(\d+|'[^'\[\]]*'|"[^"\[\]]*")\s*\])+|value)\s*\}\}\s*$)");
+	return std::regex_match(szTemplate, plainRe);
+}
+
 void MQTTAutoDiscover::CleanValueTemplate(std::string& szValueTemplate)
+{
+	if (szValueTemplate.empty() || IsJinjaTemplate(szValueTemplate))
+		return;
+	if (
+		JinjaLite::HasStatements(szValueTemplate)
+		|| ((szValueTemplate.find("{{") != std::string::npos) && !IsPlainKeyTemplate(szValueTemplate))
+		)
+	{
+		szValueTemplate = JINJA_TEMPLATE_PREFIX + szValueTemplate;
+		return;
+	}
+	CleanValueTemplateLegacy(szValueTemplate);
+}
+
+//The legacy (key lookup) form of a template, also for one that is rendered by JinjaLite
+std::string MQTTAutoDiscover::GetLegacyTemplate(const std::string& szTemplate)
+{
+	if (!IsJinjaTemplate(szTemplate))
+		return szTemplate;
+	std::string szLegacy = GetJinjaSource(szTemplate);
+	CleanValueTemplateLegacy(szLegacy);
+	return szLegacy;
+}
+
+//A template that can not be rendered stays broken, report it once instead of on every message
+static std::mutex g_jinjaFailedMutex;
+static std::set<std::string> g_jinjaFailedTemplates;
+
+void MQTTAutoDiscover::LogJinjaFailureOnce(const std::string& szJinjaSource, const std::string& szError)
+{
+	{
+		std::lock_guard<std::mutex> lock(g_jinjaFailedMutex);
+		if (g_jinjaFailedTemplates.size() >= 64)
+			g_jinjaFailedTemplates.clear();
+		if (!g_jinjaFailedTemplates.insert(szJinjaSource).second)
+			return;
+	}
+	Log(LOG_ERROR, "Unable to render template (%s): %.200s", szError.c_str(), szJinjaSource.c_str());
+}
+
+//True if the template uses the variable 'value' (and not just 'value_json')
+static bool JinjaUsesValueVariable(const std::string& szSource)
+{
+	size_t pos = 0;
+	while ((pos = szSource.find("value", pos)) != std::string::npos)
+	{
+		pos += 5;
+		if (szSource.compare(pos, 5, "_json") != 0)
+			return true;
+	}
+	return false;
+}
+
+//Renders a state template (see CleanValueTemplate) with value_json set to the received payload
+bool MQTTAutoDiscover::RenderStateTemplate(const std::string& szJinjaTemplate, const Json::Value& root, std::string& szResult)
+{
+	if (!IsJinjaTemplate(szJinjaTemplate))
+		return false;
+	const std::string szSource = GetJinjaSource(szJinjaTemplate);
+	JinjaLite::VariableRefs vars;
+	vars["value_json"] = &root;
+	Json::Value value;
+	if (JinjaUsesValueVariable(szSource))
+	{
+		value = root.isString() ? root : Json::Value(JSonToRawString(root));
+		vars["value"] = &value;
+	}
+	std::string szError;
+	if (!JinjaLite::Render(szSource, vars, szResult, &szError))
+	{
+		//an expression falls back to its key lookup (see GetValueFromTemplate), only report templates with statements
+		if (JinjaLite::HasStatements(szSource))
+			LogJinjaFailureOnce(szSource, szError);
+		szResult.clear();
+		return false;
+	}
+	stdstring_trim(szResult);
+	//A boolean renders as True/False (as in Home Assistant), the key lookup and the payload_on/payload_off
+	//of a JSON discovery config give true/false, like: {% if "occupancy" in value_json %}{{ value_json["occupancy"] }}{% endif %}
+	if (szResult == "True")
+		szResult = "true";
+	else if (szResult == "False")
+		szResult = "false";
+	return true;
+}
+
+//Renders a command template (see CleanValueTemplate) with value set to the value to send
+//(and optionally the same value under a second name, like 'position')
+bool MQTTAutoDiscover::RenderCommandTemplate(const std::string& szJinjaTemplate, const std::string& szValue, std::string& szPayload, const char* szAltName, const bool bNumericValue)
+{
+	if (!IsJinjaTemplate(szJinjaTemplate))
+		return false;
+	const std::string szSource = GetJinjaSource(szJinjaTemplate);
+	if (szSource.find("value_json") != std::string::npos)
+		return false; //a state template, it has no meaning as a command
+	//a named value (like 'position') and a setpoint are numbers, as in Home Assistant
+	Json::Value value(szValue);
+	if (bNumericValue && is_number(szValue))
+		value = Json::Value(atof(szValue.c_str()));
+	else if ((szAltName != nullptr) && is_number(szValue))
+		value = Json::Value(atoi(szValue.c_str()));
+	JinjaLite::VariableRefs vars;
+	vars["value"] = &value;
+	if (szAltName != nullptr)
+		vars[szAltName] = &value;
+	std::string szError;
+	if (!JinjaLite::Render(szSource, vars, szPayload, &szError))
+	{
+		LogJinjaFailureOnce(szSource, szError);
+		szPayload.clear();
+		return false;
+	}
+	stdstring_trim(szPayload);
+	return !szPayload.empty();
+}
+
+void MQTTAutoDiscover::CleanValueTemplateLegacy(std::string& szValueTemplate)
 {
 	if (szValueTemplate.empty())
 		return;
@@ -182,6 +337,18 @@ void MQTTAutoDiscover::CleanValueTemplate(std::string& szValueTemplate)
 	stdreplace(szValueTemplate, "}", "");
 	stdreplace(szValueTemplate, "'", "");
 	stdreplace(szValueTemplate, "\"", "");
+
+	//Keep a trailing scale, like: value_json.humidity / 100, value_json.x | float * 1000
+	//Canonical result: "value_json.x / 100", evaluated by GetValueFromTemplate
+	{
+		static const std::regex scaleRe(R"(^\s*(value_json[^\s|*/+]*)\s*(?:\|\s*(?:float|int)(?:\([^)]*\))?\s*)?([*/+-])\s*(-?\d+(?:\.\d+)?)\s*$)");
+		std::smatch m;
+		if (std::regex_match(szValueTemplate, m, scaleRe))
+		{
+			szValueTemplate = m[1].str() + " " + m[2].str() + " " + m[3].str();
+			return;
+		}
+	}
 
 	szValueTemplate = szValueTemplate.substr(0, szValueTemplate.find("|"));
 	szValueTemplate = szValueTemplate.substr(0, szValueTemplate.find(".split("));
@@ -245,8 +412,9 @@ void MQTTAutoDiscover::CleanValueTemplate(std::string& szValueTemplate)
 	}
 }
 
-std::string MQTTAutoDiscover::GetValueTemplateKey(const std::string& szValueTemplate)
+std::string MQTTAutoDiscover::GetValueTemplateKey(const std::string& szTemplate)
 {
+	std::string szValueTemplate = GetLegacyTemplate(szTemplate);
 	std::string szKey = szValueTemplate;
 	std::vector<std::string> strarray;
 
@@ -272,16 +440,60 @@ std::string MQTTAutoDiscover::GetValueTemplateKey(const std::string& szValueTemp
 }
 
 //returns empty if value is not found
-std::string MQTTAutoDiscover::GetValueFromTemplate(Json::Value root, std::string szValueTemplate, bool& isNull)
+std::string MQTTAutoDiscover::GetValueFromTemplate(const Json::Value& rootIn, const std::string& szTemplateIn, bool& isNull)
 {
 	std::string szKey;
 	std::vector<std::string> strarray;
 
 	isNull = false;
 
+	if (IsJinjaTemplate(szTemplateIn))
+	{
+		std::string szResult;
+		if (!RenderStateTemplate(szTemplateIn, rootIn, szResult))
+		{
+			//An expression that can not be rendered falls back to the key lookup it contains,
+			//a template with statements has no meaningful legacy interpretation and means no value
+			if (!JinjaLite::HasStatements(GetJinjaSource(szTemplateIn)))
+				return GetValueFromTemplate(rootIn, GetLegacyTemplate(szTemplateIn), isNull);
+			isNull = true;
+			return "";
+		}
+		if (szResult == "None")
+			szResult.clear();
+		isNull = szResult.empty();
+		return szResult;
+	}
+
+	//The legacy interpretation walks into a copy of the payload
+	Json::Value root(rootIn);
+	std::string szValueTemplate(szTemplateIn);
+
 	try
 	{
 		size_t pos;
+
+		//Trailing scale, like: value_json.humidity / 100 (see CleanValueTemplate)
+		{
+			static const std::regex scaleRe(R"(^(value_json\S*) ([*/+-]) (-?\d+(?:\.\d+)?)$)");
+			std::smatch m;
+			if (std::regex_match(szValueTemplate, m, scaleRe))
+			{
+				std::string szBase = GetValueFromTemplate(root, m[1].str(), isNull);
+				if (szBase.empty() || !is_number(szBase))
+					return szBase;
+				double val = atof(szBase.c_str());
+				double operand = atof(m[3].str().c_str());
+				switch (m[2].str()[0])
+				{
+				case '*': val *= operand; break;
+				case '/': if (operand == 0) return ""; val /= operand; break;
+				case '+': val += operand; break;
+				case '-': val -= operand; break;
+				}
+				return std_format("%.12g", val);
+			}
+		}
 
 		//Inline membership conditional, like: value_json[fan_mode] if value_json[fan_mode] in [auto] else None
 		pos = szValueTemplate.find(" if ");
@@ -498,8 +710,11 @@ std::string MQTTAutoDiscover::GetValueFromTemplate(Json::Value root, std::string
 			{
 				if (root.isObject() || root.isArray())
 					return ""; //we don't support arrays as return value, probably a configuration issue
-				else
-					return root.asString();
+				std::string retVal = root.asString();
+				//a lookup table in front, like: {'off':0, 'low':1}[value_json["fan_mode"]]
+				if (value_options_.find(retVal) != value_options_.end())
+					retVal = value_options_[retVal];
+				return retVal;
 			}
 			else
 			{
@@ -544,6 +759,12 @@ std::string MQTTAutoDiscover::GetValueFromTemplate(Json::Value root, std::string
 //Returns true if value is set in JSon object
 bool MQTTAutoDiscover::SetValueWithTemplate(Json::Value& root, std::string szValueTemplate, std::string szValue)
 {
+	if (IsJinjaTemplate(szValueTemplate))
+	{
+		if (JinjaLite::HasStatements(GetJinjaSource(szValueTemplate)))
+			return false; //a template with statements is rendered with RenderCommandTemplate, a guess would send a wrong payload
+		szValueTemplate = GetLegacyTemplate(szValueTemplate);
+	}
 	try
 	{
 		size_t pos;
@@ -588,6 +809,24 @@ bool MQTTAutoDiscover::SetValueWithTemplate(Json::Value& root, std::string szVal
 				root[szKey] = szValue;
 			return true;
 		}
+
+		//Bracket notation, like: value_json["key"] (cleaned: value_json[key]), used by Zigbee2MQTT 2.x
+		pos = szValueTemplate.find("value_json[");
+		if (pos != std::string::npos)
+		{
+			std::string szKey = szValueTemplate.substr(pos + std::string("value_json[").size());
+			szKey = szKey.substr(0, szKey.find(']'));
+			stdstring_trim(szKey);
+			if (szKey.empty())
+				return false;
+			if (value_options_.find(szValue) != value_options_.end())
+				szValue = value_options_[szValue];
+			if (is_number(szValue))
+				root[szKey] = atoi(szValue.c_str());
+			else
+				root[szKey] = szValue;
+			return true;
+		}
 	}
 	catch (const std::exception& e)
 	{
@@ -619,11 +858,26 @@ The result will be:
 */
 void MQTTAutoDiscover::FixCommandTopic(std::string& command_topic, std::string& command_template)
 {
-	size_t pos = command_template.find("value_json.");
-	if (pos == std::string::npos)
-		return; //no fixing needed
-	std::string value_json = command_template.substr(pos + std::string("value_json.").size());
-	stdreplace(value_json, "]", "");
+	//Rendered templates are reduced to the field they use
+	std::string szTemplate = GetLegacyTemplate(command_template);
+	size_t pos = szTemplate.find("value_json.");
+	std::string value_json;
+	if (pos != std::string::npos)
+	{
+		value_json = szTemplate.substr(pos + std::string("value_json.").size());
+		stdreplace(value_json, "]", "");
+	}
+	else
+	{
+		//Bracket notation, like: value_json[key]
+		pos = szTemplate.find("value_json[");
+		if (pos == std::string::npos)
+			return; //no fixing needed
+		value_json = szTemplate.substr(pos + std::string("value_json[").size());
+		value_json = value_json.substr(0, value_json.find(']'));
+	}
+	if (value_json.empty())
+		return;
 
 	std::string svalue = "/" + value_json;
 
@@ -1317,6 +1571,28 @@ void MQTTAutoDiscover::on_auto_discovery_message(const struct mosquitto_message*
 		if (!root["on_command_type"].empty())
 			pSensor->on_command_type = root["on_command_type"].asString();
 
+		// Cover text states reported on state_topic (Home Assistant cover spec)
+		if (!root["state_open"].empty())
+			pSensor->state_open = root["state_open"].asString();
+		else if (!root["stat_open"].empty())
+			pSensor->state_open = root["stat_open"].asString();
+		if (!root["state_closed"].empty())
+			pSensor->state_closed = root["state_closed"].asString();
+		else if (!root["stat_clsd"].empty())
+			pSensor->state_closed = root["stat_clsd"].asString();
+		if (!root["state_opening"].empty())
+			pSensor->state_opening = root["state_opening"].asString();
+		else if (!root["stat_opening"].empty())
+			pSensor->state_opening = root["stat_opening"].asString();
+		if (!root["state_closing"].empty())
+			pSensor->state_closing = root["state_closing"].asString();
+		else if (!root["stat_closing"].empty())
+			pSensor->state_closing = root["stat_closing"].asString();
+		if (!root["state_stopped"].empty())
+			pSensor->state_stopped = root["state_stopped"].asString();
+		else if (!root["stat_stopped"].empty())
+			pSensor->state_stopped = root["stat_stopped"].asString();
+
 		if (!root["payload_available"].empty())
 			pSensor->payload_available = root["payload_available"].asString();
 		else if (!root["pl_avail"].empty())
@@ -1375,11 +1651,11 @@ void MQTTAutoDiscover::on_auto_discovery_message(const struct mosquitto_message*
 			pSensor->speed_range_min = root["speed_range_min"].asInt();
 		if (!root["spd_rng_min"].empty())
 			pSensor->speed_range_min = root["spd_rng_min"].asInt();
-		if (pSensor->speed_range_max > 100)
-			pSensor->speed_range_max = 100;
 		if (pSensor->speed_range_min < 1)
 			pSensor->speed_range_min = 1;
 		pSensor->speed_range_min--; //include off
+		if (pSensor->speed_range_max <= pSensor->speed_range_min)
+			pSensor->speed_range_max = pSensor->speed_range_min + 1;
 
 		if (!root["brightness"].empty())
 		{
@@ -1737,7 +2013,7 @@ void MQTTAutoDiscover::on_auto_discovery_message(const struct mosquitto_message*
 		{
 			if (!pSensor->percentage_command_template.empty())
 			{
-				std::string tstring(pSensor->percentage_command_template);
+				std::string tstring = GetLegacyTemplate(pSensor->percentage_command_template);
 				stdreplace(tstring, "[value]", "");
 				std::vector<std::string> strarray;
 				StringSplit(tstring, ",", strarray);
@@ -1748,7 +2024,12 @@ void MQTTAutoDiscover::on_auto_discovery_message(const struct mosquitto_message*
 					StringSplit(ittMode, ":", strarray2);
 					if (strarray2.size() == 2)
 					{
+						stdstring_trim(strarray2[0]);
+						stdstring_trim(strarray2[1]);
 						pSensor->preset_modes.push_back(strarray2[1]);
+						//named speeds (percentage -> name), shown in the same selector as the preset modes
+						if (is_number(strarray2[0]))
+							pSensor->fan_speed_names[atoi(strarray2[0].c_str())] = strarray2[1];
 					}
 				}
 			}
@@ -1781,6 +2062,7 @@ void MQTTAutoDiscover::on_auto_discovery_message(const struct mosquitto_message*
 		CleanValueTemplate(pSensor->temperature_high_state_template);
 		CleanValueTemplate(pSensor->temperature_low_state_template);
 		CleanValueTemplate(pSensor->current_temperature_template);
+		CleanValueTemplate(pSensor->current_humidity_template);
 		CleanValueTemplate(pSensor->preset_mode_value_template);
 		CleanValueTemplate(pSensor->preset_mode_command_template);
 		CleanValueTemplate(pSensor->action_template);
@@ -2089,8 +2371,52 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor_message(const struct mosquit
 		else
 		{
 			szValue = qMessage;
+			//A plain payload with a template that works on it, like: {{ value | float * 0.1 }}
+			if (
+				(match.second == MatchType::State)
+				&& (pSensor->state_topic == topic)
+				&& IsJinjaTemplate(pSensor->value_template)
+				&& JinjaUsesValueVariable(GetJinjaSource(pSensor->value_template))
+				)
+			{
+				std::string szRendered;
+				if (RenderStateTemplate(pSensor->value_template, Json::Value(qMessage), szRendered) && !szRendered.empty())
+				{
+					if (szRendered == "None")
+						continue;
+					szValue = szRendered;
+				}
+			}
+		}
+		if (pSensor->component_type == "sensor")
+		{
+			//A sensor with a numeric unit should carry a finite number. "nan" (or "inf") is what
+			//ESPHome and others publish when there is no reading. Ignore it and keep the last good
+			//value, instead of storing it: a non-finite value corrupts the daily min/max/avg rollup
+			//and SQLite sorts it (as text) above every real number.
+			//"text" and "variable" units deliberately carry strings, so a literal "nan"/"inf" there
+			//is a valid value and must not be dropped.
+			std::string szUnit = utf8_to_string(pSensor->unit_of_measurement);
+			stdlower(szUnit);
+			if (
+				!szUnit.empty()
+				&& (szUnit != "text")
+				&& (szUnit != "variable")
+				)
+			{
+				char* pEnd = nullptr;
+				const double dValue = strtod(szValue.c_str(), &pEnd);
+				//skip trailing whitespace so "nan " and "inf\n" are caught as well: strtod stops
+				//before it, which would otherwise leave *pEnd != 0 and let the value through.
+				while ((*pEnd != 0) && (std::isspace(static_cast<unsigned char>(*pEnd)) != 0))
+					pEnd++;
+				if ((pEnd != szValue.c_str()) && (*pEnd == 0) && !std::isfinite(dValue))
+					continue;
+			}
 		}
 		pSensor->last_value = szValue;
+		pSensor->value_seq++;
+		pSensor->bValueRetained = message->retain;
 		pSensor->last_received = mytime(nullptr);
 		pSensor->last_topic = topic;
 		pSensor->bIsJSON = bIsJSON;
@@ -2192,6 +2518,32 @@ void MQTTAutoDiscover::handle_auto_discovery_availability(_tMQTTASensor* pSensor
 	}
 }
 
+//An energy or power sensor for what goes back to the grid, like 'returned_energy' or 'energy_export'
+static bool IsReturnedEnergySensor(const std::string& szUniqueID, const std::string& szName)
+{
+	std::string szText = szUniqueID + " " + szName;
+	stdlower(szText);
+	return (szText.find("return") != std::string::npos) || (szText.find("export") != std::string::npos);
+}
+
+bool MQTTAutoDiscover::HaveReturnedEnergySensor(const _tMQTTASensor* pSensor)
+{
+	auto itt = m_discovered_devices.find(pSensor->device_identifiers);
+	if (itt == m_discovered_devices.end())
+		return false;
+	for (const auto& ittSensorID : itt->second.sensor_ids)
+	{
+		auto ittSensor = m_discovered_sensors.find(ittSensorID.first);
+		if (ittSensor == m_discovered_sensors.end())
+			continue;
+		std::string szUnit = utf8_to_string(ittSensor->second.unit_of_measurement);
+		stdlower(szUnit);
+		if (((szUnit == "kwh") || (szUnit == "wh")) && IsReturnedEnergySensor(ittSensor->second.unique_id, ittSensor->second.name))
+			return true;
+	}
+	return false;
+}
+
 bool MQTTAutoDiscover::GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& devType, uint8_t& subType, std::string& szOptions, int& nValue, std::string& sValue)
 {
 	devType = pTypeGeneral;
@@ -2213,8 +2565,30 @@ bool MQTTAutoDiscover::GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& dev
 		}
 	}
 
+	//a pressure that is not the air pressure, like a tyre (TPMS), water or tank pressure, gets a Pressure device in bar
+	std::string szPressureID = pSensor->unique_id + " " + pSensor->name;
+	stdlower(szPressureID);
+	const bool bIsTyrePressure = (szUnit == "kpa")
+		&& ((szPressureID.find("tpms") != std::string::npos) || (szPressureID.find("tire") != std::string::npos) || (szPressureID.find("tyre") != std::string::npos));
+
 	if (
+		(szUnit == "bar")
+		|| (szUnit == "psi")
+		|| bIsTyrePressure
+		)
+	{
+		devType = pTypeGeneral;
+		subType = sTypePressure;
+		float pressure = static_cast<float>(atof(pSensor->last_value.c_str()));
+		if (szUnit == "kpa")
+			pressure /= 100.0F;
+		else if (szUnit == "psi")
+			pressure *= 0.0689476F;
+		sValue = std_format("%.2f", pressure);
+	}
+	else if (
 		(szUnit == "hpa")
+		|| (szUnit == "mbar")
 		|| (szUnit == "kpa")
 		|| (pSensor->value_template.find("pressure") != std::string::npos)
 		)
@@ -2281,25 +2655,35 @@ bool MQTTAutoDiscover::GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& dev
 
 		sValue = std_format("%.3f", fUsage);
 
-		float fkWh = 0.0F;
-		_tMQTTASensor* pkWhSensor = get_auto_discovery_sensor_unit(pSensor, "kwh");
-		if (!pkWhSensor)
-			pkWhSensor = get_auto_discovery_sensor_unit(pSensor, "wh");
-		if (!pkWhSensor)
-			pkWhSensor = get_auto_discovery_sensor_unit(pSensor, "wm");
-
-		if (pkWhSensor)
+		// Trigger an extra update for the energy counters that use this Watt value
+		// (a device can have a counter for the used and one for the returned energy)
+		std::vector<_tMQTTASensor*> kWhSensors;
+		auto ittDevice = m_discovered_devices.find(pSensor->device_identifiers);
+		if (ittDevice != m_discovered_devices.end())
 		{
-			if (
-				(pkWhSensor->last_received != 0)
-				&& (!pkWhSensor->last_value.empty())
-				)
+			for (const auto& ittSensorID : ittDevice->second.sensor_ids)
 			{
-				mosquitto_message xmessage;
-				xmessage.retain = false;
-				// Trigger extra update for the kWh sensor with the new Watt value
-				handle_auto_discovery_sensor(pkWhSensor, &xmessage);
+				auto ittSensor = m_discovered_sensors.find(ittSensorID.first);
+				if (ittSensor == m_discovered_sensors.end())
+					continue;
+				_tMQTTASensor* pkWhSensor = &ittSensor->second;
+				std::string szkWhUnit = utf8_to_string(pkWhSensor->unit_of_measurement);
+				stdlower(szkWhUnit);
+				if (
+					((szkWhUnit == "kwh") || (szkWhUnit == "wh") || (szkWhUnit == "wm"))
+					&& (pkWhSensor->component_type == "sensor")
+					&& (pkWhSensor->last_received != 0)
+					&& (!pkWhSensor->last_value.empty())
+					&& (get_auto_discovery_sensor_WATT_unit(pkWhSensor) == pSensor)
+					)
+					kWhSensors.push_back(pkWhSensor);
 			}
+		}
+		for (auto pkWhSensor : kWhSensors)
+		{
+			mosquitto_message xmessage;
+			xmessage.retain = false;
+			handle_auto_discovery_sensor(pkWhSensor, &xmessage);
 		}
 	}
 	else if (
@@ -2321,18 +2705,39 @@ bool MQTTAutoDiscover::GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& dev
 		else if (szUnit == "wm")
 			multiply = 1.0 / 60.0;
 
-		bool bTotalIncreasing = (pSensor->state_class == "total_increasing");
+		// "total" may go down (a net meter), "total_increasing" only goes up; both can be reset by a restart
+		const bool bMayDecrease = (pSensor->state_class == "total");
 
 		double dkWh = atof(pSensor->last_value.c_str());
 
-		if (bTotalIncreasing)
+		if (bMayDecrease || (pSensor->state_class == "total_increasing"))
 		{
 			// CounterHelper always works in kWh. Convert to kWh regardless of the sensor's
 			// native unit before passing in, then convert the combined total back.
 			// (For kWh sensors multiply=1000, so the round-trip is a no-op.)
-			double dkWh_kwh = dkWh * multiply / 1000.0;
-			dkWh_kwh = m_kwh_counter_helper[pSensor->unique_id].CheckTotalCounter(this, pSensor->unique_id, 1, dkWh_kwh);
-			dkWh = dkWh_kwh * 1000.0 / multiply;
+			if (pSensor->counted_seq != pSensor->value_seq)
+			{
+				const double dkWh_kwh = dkWh * multiply / 1000.0;
+				CounterHelper& helper = m_kwh_counter_helper[pSensor->unique_id];
+				helper.SetMayDecrease(bMayDecrease);
+				pSensor->counted_total = pSensor->bValueRetained
+					? helper.PeekTotalCounter(this, pSensor->unique_id, 1, dkWh_kwh)
+					: helper.CheckTotalCounter(this, pSensor->unique_id, 1, dkWh_kwh);
+				pSensor->counted_seq = pSensor->value_seq;
+			}
+			dkWh = pSensor->counted_total * 1000.0 / multiply;
+		}
+		else if (dkWh == 0)
+		{
+			// a meter that restarts can report 0 for a while: keep the total we have
+			auto result = m_sql.safe_query("SELECT sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type==%d) AND (SubType==%d)",
+				m_HwdID, pSensor->unique_id.c_str(), pSensor->devUnit, devType, subType);
+			if (!result.empty())
+			{
+				const size_t pos = result[0][0].find(';');
+				if (pos != std::string::npos)
+					dkWh = atof(result[0][0].c_str() + pos + 1) / multiply;
+			}
 		}
 		pSensor->prev_value = dkWh;
 		double dUsage = 0;
@@ -2340,6 +2745,14 @@ bool MQTTAutoDiscover::GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& dev
 		if (pWattSensor && pWattSensor->last_received != 0)
 		{
 			dUsage = atof(pWattSensor->sValue.c_str());
+			if (!IsReturnedEnergySensor(pWattSensor->unique_id, pWattSensor->name))
+			{
+				//One power sensor for both directions, negative is returned (like Shelly)
+				if (IsReturnedEnergySensor(pSensor->unique_id, pSensor->name))
+					dUsage = (dUsage < 0) ? -dUsage : 0;
+				else if ((dUsage < 0) && HaveReturnedEnergySensor(pSensor))
+					dUsage = 0;
+			}
 		}
 		sValue = std_format("%.3f;%.3f", dUsage, dkWh * multiply);
 	}
@@ -2527,9 +2940,18 @@ bool MQTTAutoDiscover::GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& dev
 		|| (szUnit == "\xB0" "c")
 		|| (szUnit == "c")
 		|| (szUnit == "?c")
-		|| (pSensor->object_id == "temperature")
-		|| (pSensor->value_template.find("temperature") != std::string::npos)
-		|| (pSensor->state_topic.find("temperature") != std::string::npos)
+		|| (
+			// The name/topic hints only apply when the entity is not clearly a percentage or a
+			// humidity value, so a humidity entity on a device whose name (and therefore its
+			// state topic) contains the word "temperature" is not classified as a temperature.
+			(szUnit != "%")
+			&& (pSensor->device_class.find("humidity") == std::string::npos)
+			&& (
+				(pSensor->object_id == "temperature")
+				|| (pSensor->value_template.find("temperature") != std::string::npos)
+				|| (pSensor->state_topic.find("temperature") != std::string::npos)
+				)
+			)
 		)
 	{
 		devType = pTypeTEMP;
@@ -2666,6 +3088,18 @@ MQTTAutoDiscover::_tMQTTASensor* MQTTAutoDiscover::get_auto_discovery_sensor_uni
 	return pDeviceSensor;
 }
 
+static bool IsDerivedStandaloneSensor(const std::string& object_id, const std::string& unique_id)
+{
+	// dew_point (degrees, otherwise counted as a second temperature) and vpd / vapour pressure
+	// deficit (kPa, otherwise counted as a barometer) are derived values, not part of the real
+	// temp/hum/baro combination. They must not block the temperature+humidity merge, must not be
+	// picked as the combined device's temperature/pressure source, and should become standalone.
+	auto has = [](const std::string& s) {
+		return (s.find("dew_point") != std::string::npos) || (s.find("dewpoint") != std::string::npos) || (s.find("vpd") != std::string::npos);
+	};
+	return has(object_id) || has(unique_id);
+}
+
 MQTTAutoDiscover::_tMQTTASensor* MQTTAutoDiscover::get_auto_discovery_sensor_unit(const _tMQTTASensor* pSensor, const uint8_t devType, const int subType, const int devUnit)
 {
 	//Retrieved sensor from same device with specified device type/subtype/unit
@@ -2687,6 +3121,7 @@ MQTTAutoDiscover::_tMQTTASensor* MQTTAutoDiscover::get_auto_discovery_sensor_uni
 				|| (pDeviceSensor->object_id.find("max_") == 0)
 				|| (pDeviceSensor->object_id.find("sensitivity") != std::string::npos)
 				|| (pDeviceSensor->object_id.find("alarm") != std::string::npos)
+				|| IsDerivedStandaloneSensor(pDeviceSensor->object_id, pDeviceSensor->unique_id)
 				)
 				continue; //ignore sensor
 
@@ -2851,22 +3286,68 @@ void MQTTAutoDiscover::handle_auto_discovery_number(_tMQTTASensor* pSensor, cons
 {
 	if (!pSensor->bEnabled_by_default)
 		return;
+	// A 'number' marked as a configuration or diagnostic entity is a tuning knob, not primary device
+	// state (Home Assistant hides these behind the device's settings). Keep those in the gateway
+	// Configuration page only and do not create a Domoticz device for them. A plain 'number' with no
+	// entity_category is a primary, controllable value (for example a TRV valve position), so it is
+	// exposed as a settable Setpoint device below.
+	if ((pSensor->entity_category == "config") || (pSensor->entity_category == "diagnostic"))
+		return;
+	if (pSensor->command_topic.empty())
+		return; //not settable, nothing to control
 	if (pSensor->last_value.empty())
 		return;
 	if (!is_number(pSensor->last_value))
 		return;
 
-	return;
-	int iValue = atoi(pSensor->last_value.c_str());
+	double dValue = atof(pSensor->last_value.c_str());
 
-	for (auto& itt : m_discovered_sensors)
+	pSensor->nValue = 0;
+	pSensor->sValue = std_format("%g", dValue);
+	pSensor->devType = pTypeSetpoint;
+	pSensor->subType = sTypeSetpoint;
+
+	const uint8_t Unit = 1;
+	std::vector<std::vector<std::string>> result = m_sql.safe_query(
+		"SELECT ID, Name, sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type==%d) AND (Subtype==%d)",
+		m_HwdID, pSensor->unique_id.c_str(), Unit, pSensor->devType, pSensor->subType);
+	if (result.empty())
 	{
-		_tMQTTASensor* pDevSensor = &itt.second;
-		if (pDevSensor->device_identifiers == pSensor->device_identifiers)
+		// Insert
+		if (!m_sql.m_bAcceptNewHardware)
 		{
-			//nothing to be done here
-			//pDevSensor->number_current = iValue;
+			Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", pSensor->name.c_str());
+			return;
 		}
+		int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
+		m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue) "
+			"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, '%q', %d, %d, '%q')",
+			m_HwdID, 0, pSensor->unique_id.c_str(), Unit, pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed,
+			pSensor->nValue, pSensor->sValue.c_str());
+		result = m_sql.safe_query("SELECT ID FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type==%d) AND (Subtype==%d)",
+			m_HwdID, pSensor->unique_id.c_str(), Unit, pSensor->devType, pSensor->subType);
+		if (result.empty())
+			return;
+		// The options string is ';'/':' delimited, so a unit carrying those characters would corrupt it.
+		std::string szUnit;
+		for (char c : pSensor->unit_of_measurement)
+			if ((c != ';') && (c != ':'))
+				szUnit += c;
+		std::string new_options = std_format("ValueStep:%g;ValueMin:%g;ValueMax:%g;ValueUnit:%s;",
+			pSensor->number_step, pSensor->number_min, pSensor->number_max, szUnit.c_str());
+		uint64_t ullidx = std::stoull(result[0][0]);
+		m_sql.SetDeviceOptions(ullidx, m_sql.BuildDeviceOptions(new_options, false));
+	}
+	else
+	{
+		// Update
+		std::string sName = result[0][1];
+		std::string old_value = result[0][2];
+		if (old_value != pSensor->sValue)
+			UpdateValueInt(m_HwdID, pSensor->unique_id.c_str(), Unit, pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel,
+				pSensor->nValue, pSensor->sValue.c_str(), sName);
+		else
+			m_sql.UpdateLastUpdate(result[0][0]);
 	}
 }
 
@@ -2890,6 +3371,8 @@ bool MQTTAutoDiscover::HaveSingleTempHumBaro(const std::string& device_identifie
 		_tMQTTASensor* pSensor = &pSensorBase->second;
 		if (pSensor->component_type == "number")
 			continue; //ignore number sensors
+		if (IsDerivedStandaloneSensor(pSensor->object_id, pSensor->unique_id))
+			continue; //dew_point/vpd are derived values, not part of the temp/hum/baro combination
 
 		uint8_t devType, subType;
 		std::string szOptions, sValue;
@@ -3060,7 +3543,7 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor(_tMQTTASensor* pSensor, cons
 		bool bTreatStandAlone = false;
 
 		if (
-			(pSensor->object_id.find("dew_point") != std::string::npos)
+			IsDerivedStandaloneSensor(pSensor->object_id, pSensor->unique_id)
 			|| (pSensor->state_topic.find("Dew_point") != std::string::npos)
 			)
 		{
@@ -3170,7 +3653,7 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor(_tMQTTASensor* pSensor, cons
 				Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", sDeviceName.c_str());
 				return;
 			}
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue) "
 				"VALUES (%d, %d, '%q', 1, %d, %d, %d, %d, '%q', %d, %d, '%q')",
 				m_HwdID, 0, szDeviceID.c_str(), devType, subType, pSensor->SignalLevel, pSensor->BatteryLevel, sDeviceName.c_str(), iUsed, nValue, sValue.c_str());
@@ -3204,7 +3687,7 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor(_tMQTTASensor* pSensor, cons
 				return;
 			}
 
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			uint8_t SwitchType = 0;
 
 			if (
@@ -3325,7 +3808,7 @@ void MQTTAutoDiscover::handle_auto_discovery_fan(_tMQTTASensor* pSensor, const s
 			return;
 		}
 		bIsNewDevice = true;
-		int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+		int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 		m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, switchType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue) "
 			"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, %d, '%q', %d, %d, '0')",
 			m_HwdID, 0, pSensor->unique_id.c_str(), unit, pSensor->devType, pSensor->subType, switchType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed, 0);
@@ -3355,6 +3838,21 @@ void MQTTAutoDiscover::handle_auto_discovery_fan(_tMQTTASensor* pSensor, const s
 		{
 			bool isNull = false;
 			current_mode = GetValueFromTemplate(root, pSensor->preset_mode_value_template, isNull);
+			if (current_mode.empty() && !pSensor->fan_speed_names.empty() && !pSensor->percentage_value_template.empty())
+			{
+				//No preset active: show the named speed, which shares this selector
+				bool isSpeedNull = false;
+				std::string szSpeed = GetValueFromTemplate(root, pSensor->percentage_value_template, isSpeedNull);
+				if (is_number(szSpeed))
+				{
+					auto itt = pSensor->fan_speed_names.find(atoi(szSpeed.c_str()));
+					if (itt != pSensor->fan_speed_names.end())
+					{
+						current_mode = itt->second;
+						isNull = false;
+					}
+				}
+			}
 			if ((pSensor->preset_mode_state_topic == topic) && current_mode.empty() && !isNull)
 			{
 				Log(LOG_ERROR, "Climate device no idea how to interpret preset_mode_state value (%s)", pSensor->unique_id.c_str());
@@ -3504,7 +4002,7 @@ void MQTTAutoDiscover::handle_auto_discovery_select(_tMQTTASensor* pSensor, cons
 			Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", pSensor->name.c_str());
 			return;
 		}
-		int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+		int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 		m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, switchType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue, Options) "
 			"VALUES (%d, %d, '%q', 1, %d, %d, %d, %d, %d, '%q', %d, %d, '0', null)",
 			m_HwdID, 0, pSensor->unique_id.c_str(), pSensor->devType, pSensor->subType, switchType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed, 0);
@@ -3604,6 +4102,32 @@ void MQTTAutoDiscover::handle_auto_discovery_select(_tMQTTASensor* pSensor, cons
 	}
 }
 
+// For a climate device with only a heating (low) and cooling (high) setpoint:
+// mode 'cool' uses the cooling setpoint, every other mode the heating setpoint
+bool MQTTAutoDiscover::UseHighClimateSetpoint(const _tMQTTASensor* pSensor)
+{
+	if (pSensor->temperature_low_command_topic.empty())
+		return !pSensor->temperature_high_command_topic.empty();
+	if (pSensor->temperature_high_command_topic.empty())
+		return false;
+	return (pSensor->climate_mode == "cool");
+}
+
+bool MQTTAutoDiscover::GetActiveClimateSetpoint(const _tMQTTASensor* pSensor, double& setpoint)
+{
+	if (UseHighClimateSetpoint(pSensor))
+	{
+		if (!pSensor->bHaveSetpointHigh)
+			return false;
+		setpoint = pSensor->setpoint_high;
+		return true;
+	}
+	if (!pSensor->bHaveSetpointLow)
+		return false;
+	setpoint = pSensor->setpoint_low;
+	return true;
+}
+
 bool MQTTAutoDiscover::InsertUpdateSetpoint(
 	_tMQTTASensor* pSensor,
 	const std::string& command_topic,
@@ -3682,7 +4206,7 @@ bool MQTTAutoDiscover::InsertUpdateSetpoint(
 				Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", pSensor->name.c_str());
 				return false;
 			}
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue) "
 				"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, '%q', %d, %d, '%q')",
 				m_HwdID, 0, pSensor->unique_id.c_str(), Unit, pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed,
@@ -3738,7 +4262,10 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 	if (pSensor->devType == 0)
 	{
 		// If both topics exist, check database for old devices
-		if (!pSensor->temperature_command_topic.empty() && !pSensor->current_temperature_topic.empty())
+		bool bHasSetpointTopic = !pSensor->temperature_command_topic.empty()
+			|| !pSensor->temperature_low_command_topic.empty()
+			|| !pSensor->temperature_high_command_topic.empty();
+		if (bHasSetpointTopic && !pSensor->current_temperature_topic.empty())
 		{
 			std::vector<std::vector<std::string>> old_dev;
 			old_dev = m_sql.safe_query("SELECT COUNT(*) FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type==%d OR Type==%d)",
@@ -3776,7 +4303,7 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 				return;
 			}
 			bIsNewDevice = true;
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			std::string szName = pSensor->name + " Mode";
 			m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, switchType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue, Options) "
 				"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, %d, '%q', %d, %d, '0', null)",
@@ -3870,6 +4397,8 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 					Log(LOG_ERROR, "Climate device invalid/unknown mode received! (%s: %s)", pSensor->unique_id.c_str(), current_mode.c_str());
 					bValid = false;
 				}
+				else if (!current_mode.empty())
+					pSensor->climate_mode = current_mode;
 
 				if (bValid)
 				{
@@ -3934,7 +4463,7 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 				return;
 			}
 			bIsNewDevice = true;
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, switchType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue, Options) "
 				"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, %d, '%q', %d, %d, '0', null)",
 				m_HwdID, 0, pSensor->unique_id.c_str(), unit, pSensor->devType, pSensor->subType, switchType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed, 0);
@@ -4071,7 +4600,7 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 				return;
 			}
 			bIsNewDevice = true;
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			std::string szName = pSensor->name + " Fan Mode";
 			m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, switchType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue, Options) "
 				"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, %d, '%q', %d, %d, '0', null)",
@@ -4225,7 +4754,7 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 				return;
 			}
 			bIsNewDevice = true;
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			std::string szName = pSensor->name + " Swing Mode";
 			m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, switchType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue, Options) "
 				"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, %d, '%q', %d, %d, '0', null)",
@@ -4379,7 +4908,7 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 				return;
 			}
 			bIsNewDevice = true;
-			int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+			int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 			std::string szName = pSensor->name + " Action Mode";
 			m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, switchType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue, Options) "
 				"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, %d, '%q', %d, %d, '0', null)",
@@ -4585,6 +5114,29 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 			}
 		}
 
+		// No single setpoint: show the heating (low) or cooling (high) setpoint that belongs to the mode
+		if (pSensor->temperature_command_topic.empty())
+		{
+			auto parseSetpoint = [&](const std::string& state_topic, const std::string& state_template, double& value, bool& bHave) {
+				if (state_topic != topic)
+					return false;
+				std::string tstring;
+				if (bIsJSON && !state_template.empty())
+					tstring = GetValueFromTemplate(root, state_template, isNull);
+				else if (!bIsJSON)
+					tstring = qMessage;
+				if (tstring.empty())
+					return false;
+				value = atof(tstring.c_str());
+				bHave = true;
+				return true;
+			};
+			bool bChanged = parseSetpoint(pSensor->temperature_low_state_topic, pSensor->temperature_low_state_template, pSensor->setpoint_low, pSensor->bHaveSetpointLow);
+			bChanged |= parseSetpoint(pSensor->temperature_high_state_topic, pSensor->temperature_high_state_template, pSensor->setpoint_high, pSensor->bHaveSetpointHigh);
+			if (bChanged || (pSensor->mode_state_topic == topic))
+				bHaveSetpoint = GetActiveClimateSetpoint(pSensor, temp_setpoint);
+		}
+
 		// Parse current humidity
 		if (!pSensor->current_humidity_topic.empty() && pSensor->current_humidity_topic == topic)
 		{
@@ -4673,7 +5225,7 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 					Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", pSensor->name.c_str());
 					return;
 				}
-				int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+				int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 				m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue) "
 					"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, '%q', %d, %d, '%q')",
 					m_HwdID, 0, pSensor->unique_id.c_str(), Unit, pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed,
@@ -4777,7 +5329,7 @@ void MQTTAutoDiscover::handle_auto_discovery_climate(_tMQTTASensor* pSensor, con
 					Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", pSensor->name.c_str());
 					return;
 				}
-				int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+				int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 				m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue) "
 					"VALUES (%d, %d, '%q', %d, %d, %d, %d, %d, '%q', %d, %d, '%q')",
 					m_HwdID, 0, pSensor->unique_id.c_str(), Unit, pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed,
@@ -4814,7 +5366,7 @@ void MQTTAutoDiscover::handle_auto_discovery_text(_tMQTTASensor* pSensor, const 
 			Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", pSensor->name.c_str());
 			return;
 		}
-		int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+		int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 		m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SignalLevel, BatteryLevel, Name, Used, nValue, sValue) "
 			"VALUES (%d, %d, '%q', 1, %d, %d, %d, %d, '%q', %d, %d, '%q')",
 			m_HwdID, 0, pSensor->unique_id.c_str(), pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->name.c_str(), iUsed,
@@ -4858,7 +5410,7 @@ void MQTTAutoDiscover::handle_auto_discovery_ir_code(_tMQTTASensor* pSensor)
 			Log(LOG_NORM, "Accept new hardware disabled. Ignoring new sensor %s", pSensor->name.c_str());
 			return;
 		}
-		int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+		int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 		m_sql.safe_query("INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SignalLevel, BatteryLevel, Name, Used, nValue, Options) "
 			"VALUES (%d, %d, '%q', 1, %d, %d, %d, %d, '%q', %d, %d, '%q')",
 			m_HwdID, 0, devID.c_str(), pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel, devName.c_str(), iUsed,
@@ -4879,7 +5431,7 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 		return;
 	}
 
-	int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+	int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 	std::string szSwitchCmd = pSensor->last_value;
 	int level = 0;
 	bool bHaveActionLevel = false;
@@ -5160,6 +5712,7 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 	{
 		bool bOn = false;
 		bool bIsJSON = false;
+		bool bReceivedFanSpeed = false;
 		Json::Value root;
 		if (pSensor->bIsJSON)
 		{
@@ -5175,6 +5728,8 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 
 		if (bIsJSON)
 		{
+			bool bReceivedLevel = false;
+
 			if (root["value"].isObject() && (!root["value"]["red"].empty() && root["value"]["r"].empty()))
 			{
 				// Color values are defined in "value" object instead of "color" as expected by domoticz (e.g. Fibaro FGRGBW)
@@ -5192,7 +5747,17 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 				JSonRenameKey(root["color"], "coldWhite", "c");
 			}
 
-			if (root["state"].empty() && root["color"].isObject())
+			if (
+				root["state"].empty() && root["color"].isObject()
+				&& (!pSensor->state_topic.empty())
+				&& (pSensor->state_topic != pSensor->last_topic)
+				)
+			{
+				// The on/off state has its own topic (e.g. Z-Wave JS UI, where the color stays set while the
+				// level is 0), so a color report keeps the current state
+				root["state"] = (nValue != gswitch_sOff) ? pSensor->payload_on : pSensor->payload_off;
+			}
+			else if (root["state"].empty() && root["color"].isObject())
 			{
 				// The on/off state is omitted in the message, so guess it from the color components (e.g. Fibaro FGRGBW)
 				int r = root["color"]["r"].asInt();
@@ -5218,9 +5783,9 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 					if (!szValue.empty())
 					{
 						bHandledValue = true;
-						if (szValue == pSensor->state_on)
+						if (PayloadMatches(szValue, pSensor->state_on))
 							szSwitchCmd = pSensor->payload_on;
-						else if (szValue == pSensor->state_off)
+						else if (PayloadMatches(szValue, pSensor->state_off))
 							szSwitchCmd = pSensor->payload_off;
 						else
 							szSwitchCmd = szValue;
@@ -5236,13 +5801,13 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 					if (!szValue.empty())
 					{
 						bHandledValue = true;
-						if (szValue == pSensor->state_on)
+						if (PayloadMatches(szValue, pSensor->state_on))
 							szSwitchCmd = pSensor->payload_on;
-						else if (szValue == pSensor->state_off)
+						else if (PayloadMatches(szValue, pSensor->state_off))
 							szSwitchCmd = pSensor->payload_off;
-						else if (szValue == pSensor->state_locked)
+						else if (PayloadMatches(szValue, pSensor->state_locked))
 							szSwitchCmd = pSensor->payload_on;
-						else if (szValue == pSensor->state_unlocked)
+						else if (PayloadMatches(szValue, pSensor->state_unlocked))
 							szSwitchCmd = pSensor->payload_off;
 						else
 							szSwitchCmd = szValue;
@@ -5267,6 +5832,7 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 						{
 							//must be a level
 							level = atoi(szSwitchCmd.c_str());
+							bReceivedLevel = true;
 
 							if (pSensor->bHave_brightness_scale)
 								level = (int)round((100.0 / pSensor->brightness_scale) * level);
@@ -5281,46 +5847,65 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 					}
 				}
 			}
-			/*
-						if (pSensor->brightness_state_topic == pSensor->last_topic)
-						{
-							std::string szValue;
-							if (!pSensor->brightness_value_template.empty())
-							{
-								szValue = GetValueFromTemplate(root, pSensor->brightness_value_template, isNull);
-								if (!szValue.empty())
-								{
-									bHandledValue = true;
-								}
-							}
-							if (!bHandledValue)
-							{
-								if (!root["value"].empty())
-								{
-									szValue = root["value"].asString();
-									bHandledValue = true;
-								}
-							}
-							if (bHandledValue)
-							{
-								level = atoi(szValue.c_str());
 
-								if (pSensor->bHave_brightness_scale)
-									level = (int)round((100.0 / pSensor->brightness_scale) * level);
-
-								if (level == 0)
-									szSwitchCmd = "off";
-								else if (level == 100)
-									szSwitchCmd = "on";
-								else
-									szSwitchCmd = "Set Level";
-							}
-						}
-			*/
+			// A fan that reports its speed in the same json message as its state (like zigbee2mqtt)
+			if (
+				(pSensor->component_type == "fan")
+				&& (pSensor->percentage_state_topic == pSensor->last_topic)
+				&& (!pSensor->percentage_value_template.empty())
+				)
+			{
+				bool isNull = false;
+				std::string szSpeed = GetValueFromTemplate(root, pSensor->percentage_value_template, isNull);
+				if (is_number(szSpeed))
+				{
+					level = (int)round(atof(szSpeed.c_str()) * (100.0 / (pSensor->speed_range_max - pSensor->speed_range_min)));
+					if (level > 100)
+						level = 100;
+					bReceivedFanSpeed = true;
+				}
+			}
+			// The level arrives on brightness_state_topic through brightness_value_template (e.g. Z-Wave JS UI
+			// dimmers, where state and brightness share one topic and the state template only says ON/OFF)
+			if (
+				(!bReceivedLevel)
+				&& (pSensor->brightness_state_topic == pSensor->last_topic)
+				&& (!pSensor->brightness_value_template.empty())
+				&& (pSensor->brightness_scale > 0)
+				)
+			{
+				bool isNull = false;
+				std::string szLevel = GetValueFromTemplate(root, pSensor->brightness_value_template, isNull);
+				if ((!isNull) && is_number(szLevel))
+				{
+					level = (int)round((100.0 / pSensor->brightness_scale) * atof(szLevel.c_str()));
+					if (level > 100)
+						level = 100;
+					else if (level < 0)
+						level = 0;
+					bReceivedLevel = true;
+					if (
+						(szSwitchCmd != pSensor->payload_on)
+						&& (szSwitchCmd != pSensor->payload_off))
+					{
+						if (level == 0)
+							szSwitchCmd = pSensor->payload_off;
+						else if (level == 100)
+							szSwitchCmd = pSensor->payload_on;
+						else
+							szSwitchCmd = "Set Level";
+					}
+					else if ((szSwitchCmd == pSensor->payload_on) && (level > 0) && (level < 100))
+					{
+						szSwitchCmd = "Set Level";
+					}
+				}
+			}
 			if (!root["brightness"].empty())
 			{
 				float dLevel = (100.F / pSensor->brightness_scale) * root["brightness"].asInt();
 				level = (int)round(dLevel);
+				bReceivedLevel = true;
 				if (
 					(szSwitchCmd != pSensor->payload_on)
 					&& (szSwitchCmd != pSensor->payload_off))
@@ -5426,6 +6011,12 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 				bHaveColorChange = szColorOld != szColorNew;
 				bDoNotUpdateLevel = true;
 			}
+
+			// A light that reports color and brightness on separate state topics (e.g. Fibaro
+			// FGRGBW via Z-Wave JS) sends color messages without a level. Keep the stored level
+			// so such a message only changes the color and on/off state, not the brightness.
+			if (bDoNotUpdateLevel && !bReceivedLevel)
+				level = atoi(sValue.c_str());
 		}
 		else
 		{
@@ -5468,9 +6059,9 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 			{
 				if (pSensor->component_type == "binary_sensor")
 				{
-					if (szSwitchCmd == pSensor->payload_off)
+					if (PayloadMatches(szSwitchCmd, pSensor->payload_off))
 						szSwitchCmd = "off";
-					else if (szSwitchCmd == pSensor->payload_on)
+					else if (PayloadMatches(szSwitchCmd, pSensor->payload_on))
 						szSwitchCmd = "on";
 				}
 				else if (pSensor->component_type == "lock")
@@ -5497,9 +6088,9 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 		bHaveLevelChange = (slevel != level);
 
 
-		if (szSwitchCmd == pSensor->payload_on)
+		if (PayloadMatches(szSwitchCmd, pSensor->payload_on))
 			bOn = true;
-		else if (szSwitchCmd == pSensor->payload_off)
+		else if (PayloadMatches(szSwitchCmd, pSensor->payload_off))
 			bOn = false;
 		else
 			bOn = (szSwitchCmd == "on") || (szSwitchCmd == "ON") || (szSwitchCmd == "true") || (szSwitchCmd == "Set Level");
@@ -5534,7 +6125,18 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 		// For fans with separate state and percentage topics, only update the relevant value
 		if (pSensor->component_type == "fan")
 		{
-			if (pSensor->last_topic == pSensor->state_topic)
+			if (bReceivedFanSpeed && (pSensor->last_topic == pSensor->state_topic))
+			{
+				// State and speed in one message
+				if (!bOn || (level == 0))
+					nValue = gswitch_sOff;
+				else if (level == 100)
+					nValue = gswitch_sOn;
+				else
+					nValue = gswitch_sSetLevel;
+				bHaveLevelChange = true;
+			}
+			else if (pSensor->last_topic == pSensor->state_topic)
 			{
 				// Keep existing level
 				sValue = result[0][3];
@@ -5619,10 +6221,14 @@ void MQTTAutoDiscover::InsertUpdateSwitch(_tMQTTASensor* pSensor)
 	pSensor->nValue = nValue;
 	pSensor->sValue = sValue;
 
+	// UpdateValueInt() fires the device event synchronously, and the event reads the color
+	// from the database, so store it first. Write it without UpdateDeviceValue(): that would
+	// publish the new color with the previous state, and UpdateValueInt() publishes the
+	// complete new state anyway.
+	if (bHaveColorChange)
+		m_sql.safe_query("UPDATE DeviceStatus SET Color='%q' WHERE (ID == %s)", color_new.toJSONString().c_str(), szIdx.c_str());
 	UpdateValueInt(m_HwdID, pSensor->unique_id.c_str(), pSensor->devUnit, pSensor->devType, pSensor->subType, pSensor->SignalLevel, pSensor->BatteryLevel, pSensor->nValue, pSensor->sValue.c_str(),
 		szDeviceName);
-	if (bHaveColorChange)
-		m_sql.UpdateDeviceValue("Color", color_new.toJSONString(), szIdx);
 	if (bHaveLevelChange && !bDoNotUpdateLevel)
 		m_sql.UpdateDeviceValue("LastLevel", level, szIdx);
 }
@@ -5760,10 +6366,20 @@ bool MQTTAutoDiscover::SendSwitchCommand(const std::string& DeviceID, const std:
 		{
 			FixCommandTopic(command_topic, pSensor->value_template);
 
+			std::string szRendered;
 			Json::Value root;
-			if (SetValueWithTemplate(root, pSensor->value_template, szSendValue))
+			if (RenderCommandTemplate(pSensor->value_template, szSendValue, szRendered))
+			{
+				szSendValue = szRendered;
+			}
+			else if (SetValueWithTemplate(root, pSensor->value_template, szSendValue))
 			{
 				szSendValue = JSonToRawString(root);
+			}
+			else if (IsJinjaTemplate(pSensor->value_template) && JinjaLite::HasStatements(GetJinjaSource(pSensor->value_template)))
+			{
+				Log(LOG_ERROR, "%s device unhandled value_template (%s/%s)", pSensor->component_type.c_str(), DeviceID.c_str(), DeviceName.c_str());
+				return false;
 			}
 		}
 	}
@@ -5846,7 +6462,7 @@ bool MQTTAutoDiscover::SendSwitchCommand(const std::string& DeviceID, const std:
 						if (szOnPayload.find(':') != std::string::npos)
 						{
 							//Assume json payload
-							CleanValueTemplate(szOnPayload);
+							CleanValueTemplateLegacy(szOnPayload);
 							std::vector<std::string> jsonPayloads;
 							StringSplit(szOnPayload, ",", jsonPayloads);
 							for (const auto& itt : jsonPayloads)
@@ -5981,7 +6597,7 @@ bool MQTTAutoDiscover::SendSwitchCommand(const std::string& DeviceID, const std:
 				}
 
 				// Check if the rgb_command_template suggests to use "red", "green"... instead of the default "r", "g"... (e.g. Fibaro FGRGBW)
-				if (pSensor->rgb_command_template.find("red: red") != std::string::npos)
+				if (GetLegacyTemplate(pSensor->rgb_command_template).find("red: red") != std::string::npos)
 				{
 					// For the Fibaro FGRGBW dimmer:
 					//  "rgb_command_template": "{{ {'red': red, 'green': green, 'blue': blue}|to_json }}",  
@@ -6192,7 +6808,11 @@ bool MQTTAutoDiscover::SendSwitchCommand(const std::string& DeviceID, const std:
 			if (!state_template.empty())
 			{
 				Json::Value root;
-				if (SetValueWithTemplate(root, state_template, newState))
+				if (RenderCommandTemplate(state_template, newState, szSendValue))
+				{
+					//the rendered template is the payload
+				}
+				else if (SetValueWithTemplate(root, state_template, newState))
 				{
 					szSendValue = JSonToRawString(root);
 				}
@@ -6262,23 +6882,45 @@ bool MQTTAutoDiscover::SendSwitchCommand(const std::string& DeviceID, const std:
 
 			if (iLevel < (int)pSensor->preset_modes.size())
 				newState = pSensor->preset_modes.at(iLevel);
+
+			bool bIsSpeedName = false;
+			for (const auto& itt : pSensor->fan_speed_names)
+			{
+				if (itt.second == newState)
+					bIsSpeedName = true;
+			}
+			if (bIsSpeedName && !pSensor->percentage_command_topic.empty())
+			{
+				//A named speed: the percentage command template maps the speed to this name, send it as is
+				SendMessage(pSensor->percentage_command_topic, newState);
+				return true;
+			}
+
 			command_topic = pSensor->preset_mode_command_topic;
 			if (!pSensor->preset_mode_value_template.empty())
 				state_template = pSensor->preset_mode_value_template;
-			if (state_template.find("value_json.") == 0)
 			{
-				std::string szKey = state_template.substr(state_template.find('.') + 1);
-				//check if command topic ends with szKey
-				if (command_topic.find(szKey) == command_topic.size() - szKey.size())
+				//A command topic that ends with the key of the state template (like .../set/preset)
+				//takes the plain value, not a json object
+				static const std::regex keyRe(R"(value_json(?:\.(\w+)|\[\s*["']?(\w+)["']?\s*\]))");
+				std::smatch m;
+				std::string szTemplateSource = IsJinjaTemplate(state_template) ? GetJinjaSource(state_template) : state_template;
+				if (std::regex_search(szTemplateSource, m, keyRe))
 				{
-					state_template.clear();
+					std::string szKey = m[1].matched ? m[1].str() : m[2].str();
+					if ((command_topic.size() > szKey.size()) && (command_topic.compare(command_topic.size() - szKey.size() - 1, szKey.size() + 1, "/" + szKey) == 0))
+						state_template.clear();
 				}
 			}
 
 			if (!state_template.empty())
 			{
 				Json::Value root;
-				if (SetValueWithTemplate(root, state_template, newState))
+				if (RenderCommandTemplate(state_template, newState, szSendValue))
+				{
+					//the rendered template is the payload
+				}
+				else if (SetValueWithTemplate(root, state_template, newState))
 				{
 					szSendValue = JSonToRawString(root);
 				}
@@ -6303,7 +6945,7 @@ void MQTTAutoDiscover::UpdateBlindPosition(_tMQTTASensor* pSensor)
 	pSensor->devType = pTypeGeneralSwitch;
 	pSensor->subType = sSwitchGeneralSwitch;
 
-	int iUsed = (pSensor->bEnabled_by_default) ? 1 : 0;
+	int iUsed = (m_bEnableNewDevicesByDefault && pSensor->bEnabled_by_default) ? 1 : 0;
 	std::string szSwitchCmd = pSensor->last_value;
 	int level = 0;
 	int switchType = STYPE_Blinds;
@@ -6411,41 +7053,87 @@ void MQTTAutoDiscover::UpdateBlindPosition(_tMQTTASensor* pSensor)
 			level = atoi(szSwitchCmd.c_str());
 			szSwitchCmd = "Set Level";
 		}
-		else if (pSensor->last_topic == pSensor->state_topic)
+	}
+
+	// Map Home Assistant cover text states (received on state_topic) to a position or command.
+	// Without this a text state such as "open"/"closed"/"stopped" is dropped or misread.
+	if ((szSwitchCmd != "Set Level") && !is_number(szSwitchCmd))
+	{
+		auto lc = [](std::string s) { stdlower(s); return s; };
+		std::string szState = lc(szSwitchCmd);
+		if (szState == lc(pSensor->state_open))
 		{
-			// Value for state_topic is not a number.
+			level = pSensor->position_open;
+			szSwitchCmd = "Set Level";
+		}
+		else if (szState == lc(pSensor->state_closed))
+		{
+			level = pSensor->position_closed;
+			szSwitchCmd = "Set Level";
+		}
+		else if (szState == lc(pSensor->state_opening))
+		{
+			// Still moving: set the direction, but keep the last known level so that
+			// a later "stopped" does not store a full-open position for a partial move.
+			szSwitchCmd = "Open";
+		}
+		else if (szState == lc(pSensor->state_closing))
+		{
+			szSwitchCmd = "Close";
+		}
+		else if (szState == lc(pSensor->state_stopped))
+		{
+			szSwitchCmd = "Stop";
+		}
+		else
+		{
+			// Unknown text state, nothing we can update
 			return;
 		}
 	}
 
-	if (level == pSensor->position_open)
-	{
-		szSwitchCmd = "Open";
-	}
-	else if (level == pSensor->position_closed)
-	{
-		szSwitchCmd = "Close";
-	}
-
-	// Always recalculate to make level relative to 100
-	level = (int)round((100.0 / (pSensor->position_open - pSensor->position_closed)) * level);
-
-	if (level > 100)
-		level = 100;
-
 	int lastlevel = atoi(sValue.c_str());
-	bool bHaveLevelChange = (lastlevel != level);
-
-	std::string new_sValue = std_format("%d", level);
+	bool bHaveLevelChange = false;
+	std::string new_sValue = sValue;
 	int new_nValue = 0;
 
-	if (szSwitchCmd == "Set Level")
+	if ((szSwitchCmd == "Stop") || (szSwitchCmd == "Open") || (szSwitchCmd == "Close"))
 	{
-		new_nValue = gswitch_sSetLevel;
+		// A text command without a verified position (Stop, or a transient opening/closing):
+		// set the command state but keep the last stored level.
+		if (szSwitchCmd == "Stop")
+			new_nValue = gswitch_sStop;
+		else
+			new_nValue = (szSwitchCmd == "Open") ? gswitch_sOpen : gswitch_sClose;
 	}
 	else
 	{
-		new_nValue = (szSwitchCmd == "Open") ? gswitch_sOpen : gswitch_sClose;
+		if (level == pSensor->position_open)
+		{
+			szSwitchCmd = "Open";
+		}
+		else if (level == pSensor->position_closed)
+		{
+			szSwitchCmd = "Close";
+		}
+
+		// Always recalculate to make level relative to 100
+		level = (int)round((100.0 / (pSensor->position_open - pSensor->position_closed)) * level);
+
+		if (level > 100)
+			level = 100;
+
+		bHaveLevelChange = (lastlevel != level);
+		new_sValue = std_format("%d", level);
+
+		if (szSwitchCmd == "Set Level")
+		{
+			new_nValue = gswitch_sSetLevel;
+		}
+		else
+		{
+			new_nValue = (szSwitchCmd == "Open") ? gswitch_sOpen : gswitch_sClose;
+		}
 	}
 
 	if (
@@ -6524,17 +7212,21 @@ bool MQTTAutoDiscover::SendCoverCommand(_tMQTTASensor* pSensor, const std::strin
 			}
 			else
 			{
-				if (pSensor->set_position_template.find("%d") != std::string::npos)
+				if (RenderCommandTemplate(pSensor->set_position_template, std::to_string(iValue), szSendValue, "position"))
+				{
+					//the rendered template is the payload
+				}
+				else if (IsJinjaTemplate(pSensor->set_position_template) && JinjaLite::HasStatements(GetJinjaSource(pSensor->set_position_template)))
+				{
+					Log(LOG_ERROR, "Cover device unhandled set_position_template (%s/%s)", pSensor->unique_id.c_str(), DeviceName.c_str());
+					return false;
+				}
+				else if (pSensor->set_position_template.find("%d") != std::string::npos)
 				{
 					// Some Shelly devices use commands like 'pos,64'
-					try
-					{
-						szSendValue = std_format(pSensor->set_position_template.c_str(), iValue);
-					}
-					catch (const std::exception&)
-					{
-						return false;
-					}
+					// The template comes from the network, it is never used as a printf format
+					szSendValue = pSensor->set_position_template;
+					stdreplace(szSendValue, "%d", std::to_string(iValue));
 				}
 				else
 				{
@@ -6603,6 +7295,57 @@ bool MQTTAutoDiscover::SetSetpoint(const std::string& DeviceID, const uint8_t Un
 		pSensor->pending_user = user;
 		pSensor->pending_user_time = time(nullptr);
 	}
+	if (pSensor->component_type == "number")
+	{
+		// A primary 'number' entity is exposed as a Setpoint device; a change is published to its
+		// command_topic, the same topic the Configuration page uses (see UpdateNumber).
+		if (pSensor->command_topic.empty())
+			return false;
+		// Written as !(in range) so a NaN value (atof can yield it) is rejected instead of slipping through.
+		if (!(Temp >= pSensor->number_min && Temp <= pSensor->number_max))
+		{
+			Log(LOG_ERROR, "number device value out of range (%s/%s)", DeviceID.c_str(), pSensor->name.c_str());
+			return false;
+		}
+		std::string szRawValue = std_format("%g", Temp);
+		std::string szSendValue = szRawValue;
+		// Honor command_template when present (Zigbee2MQTT numbers usually wrap the value in a JSON /set payload).
+		if (!pSensor->command_template.empty())
+		{
+			std::string szSendTemplate = pSensor->command_template;
+			CleanValueTemplate(szSendTemplate);
+			if (!RenderCommandTemplate(szSendTemplate, szRawValue, szSendValue, nullptr, true))
+			{
+				std::string szKey = GetValueTemplateKey(szSendTemplate);
+				if (szKey == "value")
+					szSendValue = szRawValue; //{{ value }}: the raw number, as Home Assistant sends it
+				else if (!szKey.empty())
+				{
+					Json::Value root;
+					root[szKey] = Temp;
+					szSendValue = JSonToRawString(root);
+				}
+				else
+				{
+					Log(LOG_ERROR, "number device unhandled command_template (%s/%s)", DeviceID.c_str(), pSensor->name.c_str());
+					return false;
+				}
+			}
+		}
+		SendMessage(pSensor->command_topic, szSendValue);
+
+		// Reflect the new value right away; the device may only echo it back later, or not at all.
+		std::vector<std::vector<std::string>> numresult = m_sql.safe_query(
+			"SELECT Name FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type==%d) AND (Subtype==%d)",
+			m_HwdID, pSensor->unique_id.c_str(), Unit, pTypeSetpoint, sTypeSetpoint);
+		if (!numresult.empty())
+		{
+			std::string sName = numresult[0][0];
+			UpdateValueInt(m_HwdID, pSensor->unique_id.c_str(), Unit, pTypeSetpoint, sTypeSetpoint, pSensor->SignalLevel, pSensor->BatteryLevel,
+				0, szRawValue.c_str(), sName, true, user);
+		}
+		return true;
+	}
 	if (pSensor->component_type != "climate")
 	{
 		return false;
@@ -6610,9 +7353,10 @@ bool MQTTAutoDiscover::SetSetpoint(const std::string& DeviceID, const uint8_t Un
 
 	std::vector<std::vector<std::string>> result;
 
-	// Use the flag to determine device type
+	// Use the flag to determine device type; the heating/cooling setpoints on units 2/3 are always setpoint devices
 	bool bIsTempHum = false;
-	if (!pSensor->bUseLegacyClimate)
+	bool bIsThermostat6 = (!pSensor->bUseLegacyClimate) && (Unit == CLIMATE_TEMP_SETPOINT_UNIT);
+	if (bIsThermostat6)
 	{
 		// Check for Thermostat6 device (combined temp+setpoint or temp+hum+setpoint)
 		result = m_sql.safe_query("SELECT Name,sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type==%d) AND (Subtype==%d)",
@@ -6637,7 +7381,13 @@ bool MQTTAutoDiscover::SetSetpoint(const std::string& DeviceID, const uint8_t Un
 
 	std::string szTopic = pSensor->state_topic;
 	std::string szSendTemplate;
-	switch (Unit)
+	uint8_t SendUnit = Unit;
+	if (bIsThermostat6 && pSensor->temperature_command_topic.empty())
+	{
+		// Combined device without a single setpoint: set the heating or cooling setpoint that belongs to the mode
+		SendUnit = UseHighClimateSetpoint(pSensor) ? CLIMATE_HIGH_TEMP_SETPOINT_UNIT : CLIMATE_LOW_TEMP_SETPOINT_UNIT;
+	}
+	switch (SendUnit)
 	{
 		case CLIMATE_TEMP_SETPOINT_UNIT:
 			if (!pSensor->temperature_command_topic.empty())
@@ -6658,27 +7408,47 @@ bool MQTTAutoDiscover::SetSetpoint(const std::string& DeviceID, const uint8_t Un
 	}
 	Json::Value root;
 	std::string szSendValue;
+	const std::string szTemp = std_format("%.1f", Temp);
 	if (!szSendTemplate.empty())
 	{
-		std::string szKey = GetValueTemplateKey(szSendTemplate);
-		if (!szKey.empty())
-			root[szKey] = Temp;
-		else
+		CleanValueTemplate(szSendTemplate);
+		if (!RenderCommandTemplate(szSendTemplate, szTemp, szSendValue, nullptr, true))
 		{
-			Log(LOG_ERROR, "Climate device unhandled temperature_command_template (%s/%s)", DeviceID.c_str(), pSensor->name.c_str());
-			return false;
+			std::string szKey = GetValueTemplateKey(szSendTemplate);
+			if (szKey == "value")
+				szSendValue = szTemp; //{{ value }}: the setpoint itself, as Home Assistant sends it
+			else if (!szKey.empty())
+			{
+				root[szKey] = Temp;
+				szSendValue = JSonToRawString(root);
+			}
+			else
+			{
+				Log(LOG_ERROR, "Climate device unhandled temperature_command_template (%s/%s)", DeviceID.c_str(), pSensor->name.c_str());
+				return false;
+			}
 		}
-		szSendValue = JSonToRawString(root);
 	}
 	else
-		szSendValue = std_format("%.1f", Temp);
+		szSendValue = szTemp;
 
 	SendMessage(szTopic, szSendValue);
+
+	if (SendUnit == CLIMATE_LOW_TEMP_SETPOINT_UNIT)
+	{
+		pSensor->setpoint_low = Temp;
+		pSensor->bHaveSetpointLow = true;
+	}
+	else if (SendUnit == CLIMATE_HIGH_TEMP_SETPOINT_UNIT)
+	{
+		pSensor->setpoint_high = Temp;
+		pSensor->bHaveSetpointHigh = true;
+	}
 
 	//Because thermostats could be battery operated and not listening 24/7
 	//we force a value update internally in Domoticz so the user sees the just set SetPoint
 
-	if (!pSensor->bUseLegacyClimate)
+	if (bIsThermostat6)
 	{
 		// Update Thermostat6 device - preserve current temp and humidity, update setpoint
 		std::vector<std::string> fields;
@@ -6791,13 +7561,17 @@ bool MQTTAutoDiscover::SendIRCommand(const std::string& DeviceID, const std::str
 		FixCommandTopic(command_topic, pSensor->value_template);
 
 		Json::Value root;
-		if (SetValueWithTemplate(root, pSensor->value_template, rawCode))
+		if (RenderCommandTemplate(pSensor->value_template, rawCode, szSendValue))
+		{
+			//the rendered template is the payload
+		}
+		else if (SetValueWithTemplate(root, pSensor->value_template, rawCode))
 		{
 			szSendValue = JSonToRawString(root);
 		}
 		else
 		{
-			Log(LOG_ERROR, "%s device unhandled mode_state_template (%s/%s)", pSensor->component_type.c_str(), DeviceID.c_str(), DeviceName.c_str());
+			Log(LOG_ERROR, "%s device unhandled value_template (%s/%s)", pSensor->component_type.c_str(), DeviceID.c_str(), DeviceName.c_str());
 			return false;
 		}
 	}
@@ -6869,9 +7643,20 @@ bool MQTTAutoDiscover::UpdateNumber(const std::string& idx, const std::string& s
 
 bool MQTTAutoDiscover::StartHardware()
 {
-	MQTT::StartHardware();
+	// Never overwrite a still-joinable worker thread, its destructor would call std::terminate().
+	// Stop it before MQTT::StartHardware() calls RequestStart(), mirroring StopHardware().
+	if (m_worker_thread)
+	{
+		RequestStop();
+		m_inc_msg_cv.notify_all();
+		m_worker_thread->join();
+		m_worker_thread.reset();
+	}
 
-	m_worker_thread = std::make_shared<std::thread>([this] { Do_Work(); });
+	if (!MQTT::StartHardware())
+		return false;
+
+	m_worker_thread =std::make_shared<std::thread>([this] { Do_Work(); });
 	SetThreadNameInt(m_worker_thread->native_handle());
 
 	return (m_worker_thread != nullptr);

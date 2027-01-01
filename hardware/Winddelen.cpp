@@ -8,6 +8,9 @@
 #include "../main/mainworker.h"
 #include "../main/json_helper.h"
 
+// Verified when the user has asked for that in the settings
+static const HTTPClient::CloudHosts s_CloudHosts{ "windcentrale.nl" };
+
 #define WINDDELEN_POLL_INTERVAL 30
 
 #ifdef _DEBUG
@@ -178,11 +181,8 @@ void CWinddelen::GetMeterDetails()
 
 		if (m_winddelen_per_mill.find(m_usMillID) == m_winddelen_per_mill.end())
 		{
-			if (root["kwh"].empty())
-			{
-				Log(LOG_ERROR, "unknown location!");
-				return;
-			}
+			Log(LOG_ERROR, "unknown location!");
+			return;
 		}
 
 		double powerAbsTot = root["powerAbsTot"].asDouble();

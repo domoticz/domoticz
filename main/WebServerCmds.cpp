@@ -15,6 +15,7 @@
 #include <stdarg.h>
 #include <json/json.h>
 #include <algorithm>
+#include <cmath>
 #ifdef WIN32
 #include <windows.h>
 #endif
@@ -45,6 +46,7 @@
 #include "../smtpclient/SMTPClient.h"
 #include "../push/BasePush.h"
 #include "../push/McpPush.h"
+#include "EnergyBalance.h"
 #include "../notifications/NotificationHelper.h"
 
 #ifdef ENABLE_PYTHON
@@ -80,7 +82,10 @@
 #include "../hardware/EnphaseAPI.h"
 #include "../hardware/SolarEdgeAPI.h"
 #include "../hardware/AlfenEve.h"
+#include "../hardware/MitsubishiWF.h"
 #include "../hardware/Matter.h"
+#include "../hardware/ShellyConnection.h"
+#include "../hardware/ShellyIdentify.h"
 #include "../hardware/RFLinkBase.h"
 #ifdef WITH_OPENZWAVE
 #include "../hardware/OpenZWave.h"
@@ -112,13 +117,13 @@ namespace http
 			const char* szLong;
 		};
 
-		constexpr std::array<std::pair<const char*, const char*>, 36> guiLanguage{ {
+		constexpr std::array<std::pair<const char*, const char*>, 37> guiLanguage{ {
 			{ "en", "English" }, { "sq", "Albanian" }, { "ar", "Arabic" }, { "bs", "Bosnian" }, { "bg", "Bulgarian" }, { "ca", "Catalan" },
 			{ "zh", "Chinese" }, { "cs", "Czech" }, { "da", "Danish" }, { "nl", "Dutch" }, { "et", "Estonian" }, { "de", "German" },
 			{ "el", "Greek" }, { "fr", "French" }, { "fi", "Finnish" }, { "he", "Hebrew" }, { "hu", "Hungarian" }, { "is", "Icelandic" },
 			{ "it", "Italian" }, { "lt", "Lithuanian" }, { "lv", "Latvian" }, { "mk", "Macedonian" }, { "no", "Norwegian" }, { "fa", "Persian" },
 			{ "pl", "Polish" }, { "pt", "Portuguese" }, { "ro", "Romanian" }, { "ru", "Russian" }, { "sr", "Serbian" }, { "sk", "Slovak" },
-			{ "sl", "Slovenian" }, { "es", "Spanish" }, { "sv", "Swedish" }, { "zh_TW", "Taiwanese" }, { "tr", "Turkish" }, { "uk", "Ukrainian" },
+			{ "sl", "Slovenian" }, { "es", "Spanish" }, { "sv", "Swedish" }, { "zh_TW", "Taiwanese" }, { "th", "Thai" }, { "tr", "Turkish" }, { "uk", "Ukrainian" },
 			} };
 
 		void CWebServer::Cmd_GetTimerTypes(WebEmSession& session, const request& req, Json::Value& root)
@@ -1471,7 +1476,7 @@ namespace http
 
 		static bool ValidateHardware(const _eHardwareTypes &htype, const std::string &sport, const std::string &address, const int port, const std::string &username, const std::string &password,
 									const std::string &smode1, const std::string &smode2, const std::string &smode3, const std::string &smode4, const std::string &smode5, const std::string &smode6,
-									const std::string &extra, const std::string idx = "")
+									const std::string &extra, const std::string idx = "", std::string *error = nullptr)
 		{
 			int mode1 = !smode1.empty() ? atoi(smode1.c_str()) : -1;
 			int mode2 = !smode2.empty() ? atoi(smode2.c_str()) : -1;
@@ -1490,6 +1495,29 @@ namespace http
 				// USB/System
 				if (sport.empty())
 					return false; // need to have a serial port
+			}
+			else if (htype == HTYPE_Shelly)
+			{
+				// Address, Port, Mode2 and Mode3 only configure the optional Gen1 CoIoT push and may all be empty.
+				// The CoIoT address is a peer host:port target, so an IPv6 literal (which has ':') is refused here as at start.
+				if (!address.empty() && (!ShellyIsValidHost(address) || address.find(':') != std::string::npos))
+				{
+					if (error)
+						*error = "Invalid CoIoT address: use an IPv4 address or a host name (no port, no IPv6)";
+					return false;
+				}
+				if ((port != 0) && !ShellyIsValidPort(port))
+				{
+					if (error)
+						*error = "Invalid CoIoT port: use 1..65535";
+					return false;
+				}
+				if (((mode3 > 0) && !ShellyIsValidPort(mode3)) || (mode3 < -1))
+				{
+					if (error)
+						*error = "Invalid CoIoT peer port: use 1..65535";
+					return false;
+				}
 			}
 			else if (IsNetworkDevice(htype))
 			{
@@ -1535,8 +1563,16 @@ namespace http
 			}
 			else if (htype == HTYPE_SolarEdgeAPI)
 			{
-				if ((username.empty()))
-					return false;
+				if (username.empty())
+				{
+					// Fleet API Key is blank; only acceptable when OAuth2 Site Access (Client ID + Secret,
+					// stored as the 3rd/4th '|'-separated Extra fields) is configured instead.
+					std::vector<std::string> vExtra;
+					StringSplit(extra, "|", vExtra);
+					bool bHasOAuthClient = (vExtra.size() > 3) && !vExtra[2].empty() && !vExtra[3].empty();
+					if (!bHasOAuthClient)
+						return false;
+				}
 			}
 			else if (htype == HTYPE_Nest_OAuthAPI)
 			{
@@ -1793,8 +1829,17 @@ namespace http
 				mode6 = atoi(mode6Str.c_str());
 			}
 
-			if (!ValidateHardware(htype, sport, address, port, username, password, mode1Str, mode2Str, mode3Str, mode4Str, mode5Str, mode6Str, extra))
+			std::string validationError;
+			if (!ValidateHardware(htype, sport, address, port, username, password, mode1Str, mode2Str, mode3Str, mode4Str, mode5Str, mode6Str, extra, "", &validationError))
+			{
+				if (!validationError.empty())
+				{
+					root["status"] = "ERR";
+					root["title"] = "AddHardware";
+					root["message"] = validationError;
+				}
 				return;
+			}
 
 			root["status"] = "OK";
 			root["title"] = "AddHardware";
@@ -1846,6 +1891,13 @@ namespace http
 			{
 				mode1 = 60;
 				mode2 = 0;
+			}
+			else if (htype == HTYPE_Shelly)
+			{
+				if (mode1 <= 0)
+					mode1 = 30;
+				mode2 = ShellyClampCoiotPeriod(mode2);
+				extra.clear(); // the managed device list is only written by the driver
 			}
 
 			if (htype == HTYPE_HTTPPOLLER)
@@ -1946,16 +1998,30 @@ namespace http
 
 			bool bIsSerial = false;
 
-			if (!ValidateHardware(htype, sport, address, port, username, password, mode1Str, mode2Str, mode3Str, mode4Str, mode5Str, mode6Str, extra, idx))
+			std::string validationError;
+			if (!ValidateHardware(htype, sport, address, port, username, password, mode1Str, mode2Str, mode3Str, mode4Str, mode5Str, mode6Str, extra, idx, &validationError))
+			{
+				if (!validationError.empty())
+				{
+					root["status"] = "ERR";
+					root["title"] = "UpdateHardware";
+					root["message"] = validationError;
+				}
 				return;
+			}
 
 
 			root["status"] = "OK";
 			root["title"] = "UpdateHardware";
 
-			if (htype == HTYPE_Netatmo && extra == "") {
-				//Extra contains  private data (client sectret), and is not sent to the front-end because of security reason
-				//Avoid overwriting existing datas
+			if (htype == HTYPE_Shelly)
+			{
+				// Extra holds the managed device list, which only the driver writes: it is left out of the UPDATE below
+				extra.clear();
+			}
+			else if (htype == HTYPE_Netatmo && extra == "") {
+				//Extra contains private data (Netatmo client secret) and is not sent to the front-end.
+				//Avoid overwriting existing data when the client sent none
 				std::vector<std::vector<std::string>> result;
 				result = m_sql.safe_query("SELECT Extra FROM Hardware WHERE ID=%q", idx.c_str());
 				if (!result.empty())
@@ -2007,6 +2073,28 @@ namespace http
 						extra.c_str(), mode1Str.c_str(), mode2Str.c_str(), mode3Str.c_str(), mode4Str.c_str(), mode5Str.c_str(), mode6Str.c_str(), iDataTimeout,
 						settings.c_str(), idx.c_str());
 				}
+				else if (htype == HTYPE_Shelly)
+				{
+					if (mode1 <= 0)
+						mode1 = 30;
+					mode2 = ShellyClampCoiotPeriod(mode2);
+					// Keep the stored password when the submitted value is empty, unless clearing it was asked for explicitly.
+					if (request::findValue(&req, "clearpassword") == "true")
+					{
+						password.clear();
+					}
+					else if (password.empty() && !idx.empty() && std::all_of(idx.begin(), idx.end(), [](unsigned char c) { return std::isdigit(c) != 0; }))
+					{
+						std::vector<std::vector<std::string>> storedPwd = m_sql.safe_query("SELECT Password FROM Hardware WHERE (ID == '%q')", idx.c_str());
+						if (!storedPwd.empty())
+							password = storedPwd[0][0];
+					}
+					// No Extra column here: the driver owns the managed device list
+					m_sql.safe_query("UPDATE Hardware SET Name='%q', Enabled=%d, Type=%d, LogLevel=%d, Address='%q', Port=%d, SerialPort='%q', Username='%q', Password='%q', "
+						"Mode1=%d, Mode2=%d, Mode3=%d, Mode4=%d, Mode5=%d, Mode6=%d, DataTimeout=%d WHERE (ID == '%q')",
+						name.c_str(), (bEnabled == true) ? 1 : 0, htype, iLogLevelEnabled, address.c_str(), port, sport.c_str(), username.c_str(), password.c_str(),
+						mode1, mode2, mode3, mode4, mode5, mode6, iDataTimeout, idx.c_str());
+				}
 				else if ((htype == HTYPE_RFXtrx433) || (htype == HTYPE_RFXtrx868))
 				{
 					// No Extra field here, handled in CWebServer::SetRFXCOMMode
@@ -2032,6 +2120,9 @@ namespace http
 			int ID = atoi(idx.c_str());
 			m_mainworker.AddHardwareFromParams(ID, name, bEnabled, htype, iLogLevelEnabled, address, port, sport, username, password, extra, mode1, mode2, mode3, mode4, mode5, mode6,
 				iDataTimeout, true);
+
+			// reload the schedules so timers of this hardware's devices are dropped or restored right away
+			m_mainworker.m_scheduler.ReloadSchedules();
 		}
 
 		void CWebServer::Cmd_GetDeviceValueOptions(WebEmSession& session, const request& req, Json::Value& root)
@@ -2759,6 +2850,14 @@ namespace http
 				return;
 			}
 
+			// "at:<id>" is the session name of access tokens, a user must not look like one
+			if (username.compare(0, 3, "at:") == 0)
+			{
+				session.reply_status = reply::bad_request;
+				root["message"] = "A user name cannot start with \"at:\"";
+				return;
+			}
+
 			if (username.length() > 128)
 			{
 				session.reply_status = reply::bad_request;
@@ -2835,6 +2934,8 @@ namespace http
 				{
 					m_users[iUser].Password = sNewPwd;
 					m_sql.safe_query("UPDATE Users SET Password='%q' WHERE (ID=%d)", sNewPwd.c_str(), m_users[iUser].ID);
+					// Log out the user's other sessions (other browsers/devices), keep the current one
+					RemoveUsersSessions(base64_encode(session.username), session);
 					LoadUsers();	// Make sure the new password is loaded in memory
 					root["status"] = "OK";
 				}
@@ -3029,9 +3130,18 @@ namespace http
 			{
 				root["language"] = sValue;
 			}
+			// Themes read the active theme name here: getsettings requires admin rights
+			if (m_sql.GetPreferencesVar("WebTheme", sValue))
+			{
+				root["WebTheme"] = sValue;
+			}
 			if (m_sql.GetPreferencesVar("DegreeDaysBaseTemperature", sValue))
 			{
 				root["DegreeDaysBaseTemperature"] = atof(sValue.c_str());
+			}
+			if (m_sql.GetPreferencesVar("CoolingDegreeDaysBaseTemperature", sValue))
+			{
+				root["CoolingDegreeDaysBaseTemperature"] = atof(sValue.c_str());
 			}
 			m_sql.GetPreferencesVar("DashboardType", iDashboardType);
 			root["DashboardType"] = iDashboardType;
@@ -3304,7 +3414,10 @@ namespace http
 
 			std::string idx = request::findValue(&req, "idx");
 
-			if (!IsIdxForUser(&session, atoi(idx.c_str())))
+			// With an idx the device is looked up from the raw string below, so check that exact
+			// string (digits only). Without one (hid/did/dunit form) the rights check applies.
+			const bool bAllowed = idx.empty() ? IsIdxForUser(&session, 0) : CheckIdxAccess(session, idx);
+			if (!bAllowed)
 			{
 				_log.Log(LOG_ERROR, "User: %s tried to update an Unauthorized device!", session.username.c_str());
 				session.reply_status = reply::forbidden;
@@ -3396,7 +3509,7 @@ namespace http
 			// Keep the url content on the right of the '?'
 			std::vector<std::string> allParts;
 			StringSplit(req.uri, "?", allParts);
-			if (!allParts.empty())
+			if (allParts.size() >= 2)
 			{
 				// Split all url parts separated by a '&'
 				StringSplit(allParts[1], "&", allParameters);
@@ -3453,6 +3566,8 @@ namespace http
 				}
 			}
 			if (urights < 1)
+				return;
+			if (!CheckIdxAccess(session, idx))
 				return;
 
 			root["status"] = "OK";
@@ -3604,12 +3719,14 @@ namespace http
 				P1MeterBase* pP1Meter = dynamic_cast<P1MeterBase*>(m_mainworker.GetHardware(iP1Hardware));
 				if (pP1Meter != nullptr)
 				{
-					root["P1_Tariff"] = (pP1Meter->m_current_tariff == 1) ? "Low" : "High";
+					root["P1_Tariff"] = pP1Meter->GetTariffName();
 				}
 			}
 
 			std::string idx = request::findValue(&req, "idx");
 			if (idx.empty())
+				return;
+			if (!CheckIdxReadAccess(session, idx))
 				return;
 
 			char szTmp[100];
@@ -3759,6 +3876,16 @@ namespace http
 
 				m_sql.UpdatePreferencesVar("Language", request::findValue(&req, "Language")); cntSettings++;
 				m_sql.UpdatePreferencesVar("DegreeDaysBaseTemperature", request::findValue(&req, "DegreeDaysBaseTemperature")); cntSettings++;
+				{
+					// a blank or non numeric value would read back as 0 degrees, keep the default instead
+					std::string sCooling = request::findValue(&req, "CoolingDegreeDaysBaseTemperature");
+					char* pEnd = nullptr;
+					double dCooling = strtod(sCooling.c_str(), &pEnd);
+					if (sCooling.empty() || (pEnd == sCooling.c_str()) || (*pEnd != '\0') || !std::isfinite(dCooling) || (dCooling < -50.0) || (dCooling > 100.0))
+						sCooling = "22.0";
+					m_sql.UpdatePreferencesVar("CoolingDegreeDaysBaseTemperature", sCooling);
+					cntSettings++;
+				}
 
 				m_sql.UpdatePreferencesVar("FloorplanRoomColour", CURLEncode::URLDecode(request::findValue(&req, "FloorplanRoomColour"))); cntSettings++;
 				m_sql.UpdatePreferencesVar("IFTTTAPI", base64_encode(request::findValue(&req, "IFTTTAPI"))); cntSettings++;
@@ -3793,9 +3920,11 @@ namespace http
 
 				m_mainworker.HandleHourPrice();
 
-				int EnergyDivider = atoi(request::findValue(&req, "EnergyDivider").c_str());
-				if (EnergyDivider < 1)
-					EnergyDivider = 1000;
+				// Only a plain whole number counts: "1.000" or "1,000" must not be read as 1
+				const std::string szEnergyDivider = request::findValue(&req, "EnergyDivider");
+				char* pEndDivider = nullptr;
+				long lEnergyDivider = strtol(szEnergyDivider.c_str(), &pEndDivider, 10);
+				int EnergyDivider = ((pEndDivider != szEnergyDivider.c_str()) && (*pEndDivider == 0) && (lEnergyDivider >= 1) && (lEnergyDivider <= 1000000)) ? int(lEnergyDivider) : 1000;
 				m_sql.UpdatePreferencesVar("MeterDividerEnergy", EnergyDivider); cntSettings++;
 				int GasDivider = atoi(request::findValue(&req, "GasDivider").c_str());
 				if (GasDivider < 1)
@@ -3878,6 +4007,11 @@ namespace http
 				m_sql.UpdatePreferencesVar("AllowPlainBasicAuth", AllowPlainBasicAuth);
 
 				m_webservers.SetAllowPlainBasicAuth(AllowPlainBasicAuth);
+				cntSettings++;
+
+				bool VerifyCloudCertificates = (request::findValue(&req, "VerifyCloudCertificates") == "on" ? 1 : 0);
+				m_sql.UpdatePreferencesVar("VerifyCloudCertificates", VerifyCloudCertificates);
+				HTTPClient::SetVerifyCloudHosts(VerifyCloudCertificates);
 				cntSettings++;
 
 				std::string WebLocalNetworks = CURLEncode::URLDecode(request::findValue(&req, "WebLocalNetworks"));
@@ -4073,26 +4207,50 @@ namespace http
 				}
 
 				//Energy Dashboard Settings
-				int EP1 = atoi(request::findValue(&req, "EP1").c_str());
-				int EGas = atoi(request::findValue(&req, "EGas").c_str());
-				int EWater = atoi(request::findValue(&req, "EWater").c_str());
-				int ESolar = atoi(request::findValue(&req, "ESolar").c_str());
-				int EBatteryWatt = atoi(request::findValue(&req, "EBatteryWatt").c_str());
-				int EBatterySoc = atoi(request::findValue(&req, "EBatterySoc").c_str());
-				int EBatteryVolt = atoi(request::findValue(&req, "EBatteryVolt").c_str());
-				int EBatteryEnergyIn = atoi(request::findValue(&req, "EBatteryEnergyIn").c_str());
-				int EBatteryEnergyOut = atoi(request::findValue(&req, "EBatteryEnergyOut").c_str());
-				int ETextSensor = atoi(request::findValue(&req, "ETextSensor").c_str());
-				int EOutsideTempSensor = atoi(request::findValue(&req, "EOutsideTempSensor").c_str());
-				int EExtra1 = atoi(request::findValue(&req, "EExtra1").c_str());
-				int EExtra2 = atoi(request::findValue(&req, "EExtra2").c_str());
-				int EExtra3 = atoi(request::findValue(&req, "EExtra3").c_str());
+				// A device select without a matching option (deleted device) is left out of the form, store it as Disabled (-1) instead of 0
+				auto getEDeviceIdx = [&req](const char* szName) {
+					std::string sValue = request::findValue(&req, szName);
+					return sValue.empty() ? -1 : atoi(sValue.c_str());
+				};
+				int EP1 = getEDeviceIdx("EP1");
+				int EGas = getEDeviceIdx("EGas");
+				int EWater = getEDeviceIdx("EWater");
+				int ESolar = getEDeviceIdx("ESolar");
+				int EBatteryWatt = getEDeviceIdx("EBatteryWatt");
+				int EBatterySoc = getEDeviceIdx("EBatterySoc");
+				int EBatteryVolt = getEDeviceIdx("EBatteryVolt");
+				int EBatteryEnergyIn = getEDeviceIdx("EBatteryEnergyIn");
+				int EBatteryEnergyOut = getEDeviceIdx("EBatteryEnergyOut");
+				int ETextSensor = getEDeviceIdx("ETextSensor");
+				int EOutsideTempSensor = getEDeviceIdx("EOutsideTempSensor");
+				int EExtra1 = getEDeviceIdx("EExtra1");
+				int EExtra2 = getEDeviceIdx("EExtra2");
+				int EExtra3 = getEDeviceIdx("EExtra3");
 				std::string EExtra1Field = request::findValue(&req, "EExtra1Field");
 				std::string EExtra2Field = request::findValue(&req, "EExtra2Field");
 				std::string EExtra3Field = request::findValue(&req, "EExtra3Field");
 				std::string EExtra1Icon = request::findValue(&req, "EExtra1Icon");
 				std::string EExtra2Icon = request::findValue(&req, "EExtra2Icon");
 				std::string EExtra3Icon = request::findValue(&req, "EExtra3Icon");
+
+				// Airco kWh meters: comma separated device idx list from the setup page
+				Json::Value jAirco(Json::arrayValue);
+				{
+					std::vector<std::string> aircoIds;
+					StringSplit(request::findValue(&req, "EAirco"), ",", aircoIds);
+					for (const auto& sId : aircoIds)
+					{
+						int iId = atoi(sId.c_str());
+						if (iId <= 0)
+							continue;
+						bool bKnown = false;
+						for (const auto& jId : jAirco)
+							bKnown = bKnown || (jId.asInt() == iId);
+						if (!bKnown)
+							jAirco.append(iId);
+					}
+				}
+				bool bDegreeDaysWeighted = (request::findValue(&req, "EDegreeDaysWeighted") == "on" ? 1 : 0);
 
 				bool bConvertWaterM3ToLiter = (request::findValue(&req, "EConvertWaterM3ToLiter") == "on" ? 1 : 0);
 				bool bDisplayTime = (request::findValue(&req, "EDisplayTime") == "on" ? 1 : 0);
@@ -4112,6 +4270,8 @@ namespace http
 				ESettings["idBatteryEnergyOut"] = EBatteryEnergyOut;
 				ESettings["idTextSensor"] = ETextSensor;
 				ESettings["idOutsideTempSensor"] = EOutsideTempSensor;
+				ESettings["idAirco"] = jAirco;
+				ESettings["DegreeDaysWeighted"] = bDegreeDaysWeighted;
 				ESettings["idExtra1"] = EExtra1;
 				ESettings["idExtra2"] = EExtra2;
 				ESettings["idExtra3"] = EExtra3;
@@ -4600,8 +4760,8 @@ namespace http
 					root["result"][ii]["SerialPort"] = sd[6];
 					root["result"][ii]["Username"] = sd[7];
 					root["result"][ii]["Password"] = sd[8];
-					if (hType == HTYPE_Netatmo) {
-						root["result"][ii]["Extra"] = "";	//Don't pass the refresh token to the front-end because of security reasons
+					if (hType == HTYPE_Netatmo || hType == HTYPE_Shelly) {
+						root["result"][ii]["Extra"] = "";	//Don't pass the refresh token (Netatmo) or the managed device list (Shelly) to the front-end
 					}
 					else {
 						root["result"][ii]["Extra"] = sd[9];
@@ -4745,6 +4905,11 @@ namespace http
 							AlfenEve* pMyHardware = dynamic_cast<AlfenEve*>(pHardware);
 							root["result"][ii]["version"] = pMyHardware->m_szSoftwareVersion;
 						}
+						else if (pHardware->HwdType == HTYPE_MitsubishiWF)
+						{
+							MitsubishiWF* pMyHardware = dynamic_cast<MitsubishiWF*>(pHardware);
+							root["result"][ii]["version"] = pMyHardware->m_szSoftwareVersion;
+						}
 						else if (pHardware->HwdType == HTYPE_Matter)
 						{
 							CMatter* pMyHardware = dynamic_cast<CMatter*>(pHardware);
@@ -4797,6 +4962,9 @@ namespace http
 				sstr >> LastUpdate;
 			}
 
+			// GetJSonDevices validates rid/hwidx/planid/floorid itself and returns an empty result for
+			// malformed input, so a bad filter yields an empty device list (the existing behaviour) and
+			// never reaches the SQL layer. No extra error path here, to keep the response shape stable.
 			root["status"] = "OK";
 			root["title"] = "Devices";
 			root["app_version"] = szAppVersion;
@@ -5176,6 +5344,8 @@ namespace http
 			std::string idx = request::findValue(&req, "idx");
 			std::string setpoint = request::findValue(&req, "setpoint");
 			if ((idx.empty()) || (setpoint.empty()))
+				return;
+			if (!CheckIdxAccess(session, idx))
 				return;
 			root["status"] = "OK";
 			root["title"] = "SetSetpoint";
@@ -5826,6 +5996,42 @@ namespace http
 			_log.Log(logLevel, "%s", smessage.c_str());
 		}
 
+		// Lines of a FixKwhCounterSpikes result that stand for a correction, kWh and P1 calendar alike
+		static int CountFixedSpikes(const std::vector<std::string>& results)
+		{
+			int fixed = 0;
+			for (const auto& line : results)
+			{
+				if (line.rfind("Positive spike", 0) == 0 || line.rfind("Negative spike", 0) == 0 ||
+				    line.rfind("Calendar spike", 0) == 0 || line.rfind("Shortlog corrupt", 0) == 0)
+					fixed++;
+			}
+			return fixed;
+		}
+
+		// A driver that tracks a kWh total keeps it in memory (CounterHelper, EnphaseAPI) and would write the
+		// old value back over a correction. It is stopped before the database is changed and started again
+		// afterwards, but only when there is something to correct.
+		static bool FixKwhSpikes(const uint64_t idx, const double max_daily_kwh, std::vector<std::string>& results)
+		{
+			std::string hardwareID;
+			std::vector<std::string> found;
+			m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, true, found);
+			if (CountFixedSpikes(found) > 0)
+			{
+				auto result = m_sql.safe_query("SELECT HardwareID, Type, SubType FROM DeviceStatus WHERE ID='%" PRIu64 "'", idx);
+				if (!result.empty() && atoi(result[0][1].c_str()) == pTypeGeneral && atoi(result[0][2].c_str()) == sTypeKwh)
+				{
+					hardwareID = result[0][0];
+					m_mainworker.RemoveDomoticzHardware(atoi(hardwareID.c_str()));
+				}
+			}
+			const bool ok = m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, false, results);
+			if (!hardwareID.empty() && m_mainworker.RestartHardware(hardwareID))
+				results.push_back("Hardware restarted to reload CounterHelper from corrected values");
+			return ok;
+		}
+
 		void CWebServer::Cmd_FixKwhCounterSpikes(WebEmSession& session, const request& req, Json::Value& root)
 		{
 			root["status"] = "ERR";
@@ -5863,7 +6069,7 @@ namespace http
 			bool dry_run = (request::findValue(&req, "dryrun") == "1");
 
 			std::vector<std::string> results;
-			bool ok = m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, dry_run, results);
+			const bool ok = dry_run ? m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, true, results) : FixKwhSpikes(idx, max_daily_kwh, results);
 
 			root["status"] = ok ? "OK" : "ERR";
 			root["dryrun"] = dry_run;
@@ -6325,6 +6531,7 @@ namespace http
 			std::string EnergyMeterMode = CURLEncode::URLDecode(request::findValue(&req, "EnergyMeterMode"));
 			std::string sDisableAnomalyDetection = request::findValue(&req, "DisableAnomalyDetection");
 			std::string sShowIcon = request::findValue(&req, "ShowIcon");
+			std::string sShowStatusText = request::findValue(&req, "ShowStatusText");
 
 			char szTmp[200];
 
@@ -6440,6 +6647,10 @@ namespace http
 					m_sql.safe_query("UPDATE DeviceStatus SET sValue='%q' WHERE (ID == '%q')", text.c_str(), idx.c_str());
 					m_mainworker.SetTextDevice(idx, text);
 					m_sql.UpdateLastUpdate(idx);
+					// Let other open pages (websocket), MQTT and the push services see the new text
+					auto devResult = m_sql.safe_query("SELECT Name FROM DeviceStatus WHERE (ID == '%q')", idx.c_str());
+					if (!devResult.empty())
+						m_mainworker.sOnDeviceReceived(HwdID, std::stoull(idx), devResult[0][0], nullptr);
 				}
 			}
 
@@ -6527,7 +6738,9 @@ namespace http
 			}
 			bool bNeedShowIcon = (!sShowIcon.empty() && (sShowIcon == "0" || sShowIcon == "1") &&
 				atoi(result[0][0].c_str()) == pTypeGeneral && atoi(result[0][1].c_str()) == sTypeTextStatus);
-			if (!EnergyMeterMode.empty() || !sDisableAnomalyDetection.empty() || bNeedShowIcon)
+			bool bNeedShowStatusText = ((sShowStatusText == "0" || sShowStatusText == "1") &&
+				(switchtype == STYPE_Contact || switchtype == STYPE_DoorContact));
+			if (!EnergyMeterMode.empty() || !sDisableAnomalyDetection.empty() || bNeedShowIcon || bNeedShowStatusText)
 			{
 				auto options = m_sql.GetDeviceOptions(idx);
 				if (!EnergyMeterMode.empty())
@@ -6536,6 +6749,8 @@ namespace http
 					options["DisableAnomalyDetection"] = (sDisableAnomalyDetection == "1") ? "1" : "0";
 				if (bNeedShowIcon)
 					options["ShowIcon"] = sShowIcon;
+				if (bNeedShowStatusText)
+					options["ShowStatusText"] = sShowStatusText;
 				uint64_t ullidx = std::stoull(idx);
 				m_sql.SetDeviceOptions(ullidx, options);
 			}
@@ -6603,8 +6818,9 @@ namespace http
 			root["status"] = "OK";
 			root["title"] = "SetUsed";
 
+			// only this device changed, reloading every device state would also log a reset of all of them
 			if (m_sql.m_bEnableEventSystem)
-				m_mainworker.m_eventsystem.GetCurrentStates();
+				m_mainworker.m_eventsystem.ReloadSingleState(std::stoull(idx));
 		}
 
 		void CWebServer::Cmd_GetSettings(WebEmSession& session, const request& req, Json::Value& root)
@@ -6846,6 +7062,10 @@ namespace http
 				{
 					root["AllowPlainBasicAuth"] = nValue;
 				}
+				else if (Key == "VerifyCloudCertificates")
+				{
+					root["VerifyCloudCertificates"] = nValue;
+				}
 				else if (Key == "ReleaseChannel")
 				{
 					root["ReleaseChannel"] = nValue;
@@ -6873,6 +7093,10 @@ namespace http
 				else if (Key == "DegreeDaysBaseTemperature")
 				{
 					root["DegreeDaysBaseTemperature"] = sValue;
+				}
+				else if (Key == "CoolingDegreeDaysBaseTemperature")
+				{
+					root["CoolingDegreeDaysBaseTemperature"] = sValue;
 				}
 				else if (Key == "EnableEventScriptSystem")
 				{
@@ -7182,6 +7406,8 @@ namespace http
 			{
 				idx = std::stoull(request::findValue(&req, "idx"));
 			}
+			if (!CheckIdxAccess(session, idx))
+				return;
 			std::vector<std::vector<std::string>> result;
 			// First get Device Type/SubType
 			result = m_sql.safe_query("SELECT Type, SubType, SwitchType, Options FROM DeviceStatus WHERE (ID == %" PRIu64 ")", idx);
@@ -7299,6 +7525,8 @@ namespace http
 			{
 				idx = std::stoull(request::findValue(&req, "idx"));
 			}
+			if (!CheckIdxAccess(session, idx))
+				return;
 			std::vector<std::vector<std::string>> result;
 
 			root["status"] = "OK";
@@ -7412,11 +7640,59 @@ namespace http
 			}
 		}
 
+		void CWebServer::Cmd_GetEnergyBalance(WebEmSession& session, const request& req, Json::Value& root)
+		{
+			_tEnergyBalance eb;
+			CalculateEnergyBalanceToday(eb, request::findValue(&req, "day"));
+			root["status"] = "OK";
+			root["title"] = "GetEnergyBalance";
+			root["Method"] = eb.Method;
+			root["Day"] = eb.Day;
+			root["OldestDay"] = eb.OldestDay;
+			root["Intervals"] = eb.Intervals;
+			root["Import"] = eb.Import;
+			root["Export"] = eb.Export;
+			root["Solar"] = eb.Solar;
+			root["BatteryIn"] = eb.BatteryIn;
+			root["BatteryOut"] = eb.BatteryOut;
+			root["House"] = eb.House;
+			root["SolarToHouse"] = eb.SolarToHouse;
+			root["BatteryToHouse"] = eb.BatteryToHouse;
+			root["GridToHouse"] = eb.GridToHouse;
+			root["SolarToBattery"] = eb.SolarToBattery;
+			root["GridToBattery"] = eb.GridToBattery;
+			root["SolarToGrid"] = eb.SolarToGrid;
+			root["BatteryToGrid"] = eb.BatteryToGrid;
+			if (eb.SelfSufficiency >= 0)
+				root["SelfSufficiency"] = eb.SelfSufficiency;
+			else
+				root["SelfSufficiency"] = Json::Value::null;
+
+			// series=1 adds the house consumption per interval split by source, as average power in Watt
+			if (request::findValue(&req, "series") == "1")
+			{
+				const double toWatt = 60000.0 / std::max(1, m_sql.m_ShortLogInterval);
+				root["Series"] = Json::Value(Json::arrayValue);
+				for (const auto &point : eb.Series)
+				{
+					Json::Value item;
+					item["d"] = point.Date;
+					item["s"] = static_cast<int>(point.Solar * toWatt + 0.5);
+					item["bs"] = static_cast<int>(point.BatterySolar * toWatt + 0.5);
+					item["bg"] = static_cast<int>(point.BatteryGrid * toWatt + 0.5);
+					item["g"] = static_cast<int>(point.Grid * toWatt + 0.5);
+					root["Series"].append(item);
+				}
+			}
+		}
+
 		void CWebServer::Cmd_GetkWhStats(WebEmSession& session, const request& req, Json::Value& root)
 		{
 			if (request::findValue(&req, "idx").empty())
 				return;
 			uint64_t idx = std::stoull(request::findValue(&req, "idx"));
+			if (!CheckIdxAccess(session, idx))
+				return;
 
 			Json::Value result;
 			CKWHStats::GetJSONStats(idx, result);
@@ -7454,66 +7730,15 @@ namespace http
 				return;
 			uint64_t idx = std::stoull(request::findValue(&req, "idx"));
 
-			int hwID = -1;
-			bool bIsKwhCounter = false;
-			{
-				auto devRes = m_sql.safe_query(
-					"SELECT HardwareID, Type, SubType FROM DeviceStatus WHERE ID='%" PRIu64 "'", idx);
-				if (!devRes.empty())
-				{
-					hwID        = atoi(devRes[0][0].c_str());
-					int devType = atoi(devRes[0][1].c_str());
-					int devSub  = atoi(devRes[0][2].c_str());
-					bIsKwhCounter = (devType == pTypeGeneral && devSub == sTypeKwh);
-				}
-			}
-
 			// Fix actual counter spikes in Meter_Calendar / Meter (kWh devices only).
 			// Uses auto-detected threshold (0.0 = 100x median daily usage).
 			// Non-kWh devices are silently skipped by FixKwhCounterSpikes.
 			std::vector<std::string> spikeResults;
-			m_sql.FixKwhCounterSpikes(idx, 0.0, false, spikeResults);
-			int spikesFixed = 0;
-			for (const auto& line : spikeResults)
-			{
-				// Count both kWh spikes ("Positive/Negative spike") and P1 calendar spikes ("Calendar spike")
-				if (line.rfind("Positive spike", 0) == 0 || line.rfind("Negative spike", 0) == 0 ||
-				    line.rfind("Calendar spike", 0) == 0 || line.rfind("Shortlog corrupt", 0) == 0)
-					spikesFixed++;
-			}
+			FixKwhSpikes(idx, 0.0, spikeResults);
+			const int spikesFixed = CountFixedSpikes(spikeResults);
 
 			bool changed = CKWHStats::RemoveSpikeStats(idx);
 			int pricesFixed = m_sql.SanitizeCalendarData(idx);
-
-			// Only stop/restart hardware when spikes were actually corrected in the DB.
-			// The CounterHelper (used by MQTT-AD and similar plugins) caches the cumulative
-			// counter in memory and must reload from the corrected DB values.
-			// EnphaseAPI also benefits from a restart: FixKwhCounterSpikes corrects
-			// DeviceStatus.sValue to the lower baseline, and the upward-spike detection
-			// in ProcessEnphaseCounter will then catch the gap between that baseline and
-			// the Envoy's still-high whLifetime, applying the correct negative offset so
-			// the tracker continues from the corrected value.  Without the restart the
-			// corrected sValue is overwritten on the very next Envoy poll.
-			bool bNeedsRestart = bIsKwhCounter && hwID != -1 && spikesFixed > 0;
-			if (bNeedsRestart)
-			{
-				m_mainworker.RemoveDomoticzHardware(hwID);
-				auto hwRes = m_sql.safe_query(
-					"SELECT ID, Name, Enabled, Type, LogLevel, Address, Port, SerialPort, Username, Password, "
-					"Extra, Mode1, Mode2, Mode3, Mode4, Mode5, Mode6, DataTimeout FROM Hardware WHERE ID=%d", hwID);
-				if (!hwRes.empty())
-				{
-					const auto& hw = hwRes[0];
-					m_mainworker.AddHardwareFromParams(
-						atoi(hw[0].c_str()), hw[1], atoi(hw[2].c_str()) != 0,
-						(_eHardwareTypes)atoi(hw[3].c_str()), (uint32_t)atoi(hw[4].c_str()),
-						hw[5], (uint16_t)atoi(hw[6].c_str()), hw[7], hw[8], hw[9], hw[10],
-						atoi(hw[11].c_str()), atoi(hw[12].c_str()), atoi(hw[13].c_str()),
-						atoi(hw[14].c_str()), atoi(hw[15].c_str()), atoi(hw[16].c_str()),
-						atoi(hw[17].c_str()), true);
-					spikeResults.push_back("Hardware restarted to reload CounterHelper from corrected values");
-				}
-			}
 
 			root["changed"] = changed || (pricesFixed > 0) || (spikesFixed > 0);
 			root["kwhStatsFixed"] = changed;

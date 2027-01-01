@@ -1,0 +1,228 @@
+define(['app'], function (app) {
+	'use strict';
+
+	// Weather corrected energy figures: daily gas / airco / grid usage joined with the daily average
+	// temperature of the Energy Dashboard outside sensor, turned into (weighted) degree days.
+	// Shared by the Energy vs Weather page and the dynamic dashboard widget.
+	app.factory('dzEnergyWeather', ['$http', '$q', function ($http, $q) {
+		// Dutch weighting for heating degree days: November to February 1.1, March and October 1.0, April to September 0.8
+		var WEIGHTS = [1.1, 1.1, 1.0, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 1.0, 1.1, 1.1];
+
+		function pad(n) {
+			return (n < 10 ? '0' : '') + n;
+		}
+
+		function todayStr() {
+			var n = new Date();
+			return n.getFullYear() + '-' + pad(n.getMonth() + 1) + '-' + pad(n.getDate());
+		}
+
+		function graph(idx, sensor, year) {
+			return $http.get('json.htm', {
+				params: { type: 'command', param: 'graph', sensor: sensor, idx: idx, range: 'year', actyear: year }
+			}).then(function (resp) {
+				return (resp.data && resp.data.result) ? resp.data.result : [];
+			});
+		}
+
+		function deviceName(idx) {
+			return $http.get('json.htm', { params: { type: 'command', param: 'getdevices', rid: idx } }).then(function (resp) {
+				var d = resp.data && resp.data.result && resp.data.result[0];
+				return d ? d.Name : ('#' + idx);
+			}, function () {
+				return '#' + idx;
+			});
+		}
+
+		function loadSettings() {
+			return $http.get('json.htm?type=command&param=getenergydashboarddevices').then(function (resp) {
+				var s = (resp.data && resp.data.result && resp.data.result.ESettings) || {};
+				return {
+					idOutside: (typeof s.idOutsideTempSensor != 'undefined') ? s.idOutsideTempSensor : -1,
+					idGas: (typeof s.idGas != 'undefined') ? s.idGas : -1,
+					idP1: (typeof s.idP1 != 'undefined') ? s.idP1 : -1,
+					idAirco: Array.isArray(s.idAirco) ? s.idAirco : [],
+					weighted: s.DegreeDaysWeighted == 1,
+					baseHeating: parseFloat($.myglobals.DegreeDaysBaseTemperature),
+					baseCooling: parseFloat($.myglobals.CoolingDegreeDaysBaseTemperature)
+				};
+			});
+		}
+
+		// Daily usage of a counter device as { u: { 'YYYY-MM-DD': value }, p: { 'YYYY-MM-DD': cost } }.
+		// P1 meters add their second tariff (import only). p is the cost Domoticz logged for that day
+		// (with the price that applied then, also for dynamic tariffs).
+		function loadUsage(idx, year) {
+			return graph(idx, 'counter', year).then(function (rows) {
+				var out = {}, cost = {};
+				rows.forEach(function (r) {
+					// a P1 smart meter reports its first tariff as v1 (import), other meters as v
+					var v = parseFloat(typeof r.v != 'undefined' ? r.v : r.v1);
+					if (isNaN(v)) { return; }
+					var v2 = parseFloat(r.v2);
+					out[r.d] = v + (isNaN(v2) ? 0 : v2);
+					var p = parseFloat(r.p);
+					if (!isNaN(p)) { cost[r.d] = p; }
+				});
+				return { u: out, p: cost };
+			});
+		}
+
+		function loadTemps(idx, year) {
+			return graph(idx, 'temp', year).then(function (rows) {
+				var out = {};
+				rows.forEach(function (r) {
+					var t = parseFloat(r.ta);
+					if (!isNaN(t)) { out[r.d] = t; }
+				});
+				return out;
+			});
+		}
+
+		// Average temperature of today so far and the fraction of the day it covers, from the short log; null when there is none
+		function loadTodayTemp(idx) {
+			if (idx < 0) { return $q.resolve(null); }
+			return $http.get('json.htm', { params: { type: 'command', param: 'graph', sensor: 'temp', idx: idx, range: 'day' } }).then(function (resp) {
+				var rows = (resp.data && resp.data.result) ? resp.data.result : [];
+				var prefix = todayStr() + ' ';
+				var sum = 0, n = 0;
+				rows.forEach(function (r) {
+					// only rows of today that carry a time of day
+					if (typeof r.d != 'string' || r.d.indexOf(prefix) !== 0 || isNaN(parseInt(r.d.substring(11, 13), 10))) { return; }
+					var v = parseFloat(r.te);
+					if (isNaN(v)) { return; }
+					sum += v; n++;
+				});
+				if (!n) { return null; }
+				// the part of the day that has passed, like the usage counters of today
+				var now = new Date();
+				return { t: sum / n, frac: Math.min(0.999, Math.max(0.02, (now.getHours() * 60 + now.getMinutes()) / 1440)) };
+			}, function () { return null; });
+		}
+
+		// Loads one year. Resolves to { days: { date: { t, hdd, cdd, gas, grid, airco: {idx: v}, aircoTotal,
+		// costGas, costAirco (logged cost of the day), frac (part of the day known), partial (true for today) } } }
+		var yearCache = {};	// settings + year -> { time, promise }, shared by every widget and the page
+		var CACHE_MS = 60000;
+
+		function loadYear(settings, year) {
+			var key = JSON.stringify(settings) + '|' + year + '|' + todayStr();
+			var hit = yearCache[key];
+			if (hit && (Date.now() - hit.time) < CACHE_MS) { return hit.promise; }
+			var promise = loadYearUncached(settings, year);
+			yearCache[key] = { time: Date.now(), promise: promise };
+			promise.catch(function () { delete yearCache[key]; });
+			return promise;
+		}
+
+		function loadYearUncached(settings, year) {
+			if (settings.idOutside < 0) { return $q.resolve({ days: {} }); }
+			var jobs = {
+				temps: loadTemps(settings.idOutside, year),
+				gas: settings.idGas >= 0 ? loadUsage(settings.idGas, year) : $q.resolve({ u: {}, p: {} }),
+				grid: settings.idP1 >= 0 ? loadUsage(settings.idP1, year) : $q.resolve({ u: {}, p: {} }),
+				airco: $q.all(settings.idAirco.map(function (idx) { return loadUsage(idx, year); })),
+				today: (year === new Date().getFullYear()) ? loadTodayTemp(settings.idOutside) : $q.resolve(null)
+			};
+			return $q.all(jobs).then(function (r) {
+				var today = todayStr();
+				var days = {};
+				var temps = r.temps;
+				var partial = {};	// today: the calendar has no row yet, so the short log of the sensor gives the average so far
+				if (r.today) {	// the short log wins over a calendar row for today, which is not final yet
+					temps = Object.assign({}, temps);
+					temps[today] = r.today.t;
+					partial[today] = r.today.frac;
+				}
+				Object.keys(temps).forEach(function (d) {
+					if (d > today) { return; }
+					if (d === today && typeof partial[d] == 'undefined') { return; }	// no short log for today: skip the day
+					var t = temps[d];
+					var month = parseInt(d.substring(5, 7), 10) - 1;
+					// a partial day only counts the degree days of the part of the day that has passed, matching the usage so far
+					var frac = (typeof partial[d] != 'undefined') ? partial[d] : 1;
+					var hdd = Math.max(0, settings.baseHeating - t) * (settings.weighted ? WEIGHTS[month] : 1) * frac;
+					var cdd = Math.max(0, t - settings.baseCooling) * frac;
+					var day = { t: t, hdd: hdd, cdd: cdd, airco: {}, aircoTotal: null };
+					day.frac = frac;
+					if (frac < 1) { day.partial = true; }
+					if (typeof r.gas.u[d] != 'undefined') {
+						day.gas = r.gas.u[d];
+						day.costGas = r.gas.p[d] || 0;
+					}
+					if (typeof r.grid.u[d] != 'undefined') { day.grid = r.grid.u[d]; }
+					day.costAirco = 0;
+					day.costUnit = {};
+					settings.idAirco.forEach(function (idx, i) {
+						if (typeof r.airco[i].u[d] != 'undefined') {
+							day.airco[idx] = r.airco[i].u[d];
+							day.aircoTotal = (day.aircoTotal || 0) + r.airco[i].u[d];
+							day.costUnit[idx] = r.airco[i].p[d] || 0;
+							day.costAirco += day.costUnit[idx];
+						}
+					});
+					days[d] = day;
+				});
+				return { days: days };
+			});
+		}
+
+		// Least squares fit usage = intercept + slope * degreeDays. points: [[dd, usage], ...]
+		function regression(points) {
+			var n = points.length;
+			if (n < 3) { return null; }
+			var sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+			points.forEach(function (p) {
+				sx += p[0]; sy += p[1]; sxx += p[0] * p[0]; sxy += p[0] * p[1]; syy += p[1] * p[1];
+			});
+			var den = n * sxx - sx * sx;
+			if (den === 0) { return null; }
+			var slope = (n * sxy - sx * sy) / den;
+			var intercept = (sy - slope * sx) / n;
+			var ssTot = syy - sy * sy / n;
+			var ssRes = 0;
+			points.forEach(function (p) {
+				var e = p[1] - (intercept + slope * p[0]);
+				ssRes += e * e;
+			});
+			return { slope: slope, intercept: intercept, r2: ssTot > 0 ? 1 - ssRes / ssTot : 0, n: n };
+		}
+
+		// Years that have outside temperature data (a year without it cannot be used), newest first.
+		// Probes backwards from the current year and stops at the first year without data.
+		var yearsCache = {};	// outside sensor + current year -> promise, past years do not change
+		function availableYears(settings) {
+			var key = settings.idOutside + '|' + new Date().getFullYear();
+			if (!yearsCache[key]) {
+				yearsCache[key] = probeYears(settings);
+				yearsCache[key].catch(function () { delete yearsCache[key]; });
+			}
+			return yearsCache[key];
+		}
+
+		function probeYears(settings) {
+			var current = new Date().getFullYear();
+			var years = [current];
+			function probe(year) {
+				if (settings.idOutside < 0 || year < current - 20) { return $q.resolve(years); }
+				return graph(settings.idOutside, 'temp', year).then(function (rows) {
+					// a year without data still returns one row, dated from another year
+					var own = rows.filter(function (r) { return typeof r.d == 'string' && r.d.indexOf(year + '-') === 0; });
+					if (!own.length) { return years; }
+					years.push(year);
+					return probe(year - 1);
+				}, function (e) { return $q.reject(e); });	// not cached: an incomplete list must not stick
+			}
+			return probe(current - 1);
+		}
+
+		return {
+			weights: WEIGHTS,
+			availableYears: availableYears,
+			loadSettings: loadSettings,
+			loadYear: loadYear,
+			deviceName: deviceName,
+			regression: regression
+		};
+	}]);
+});

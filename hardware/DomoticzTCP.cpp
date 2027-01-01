@@ -6,6 +6,7 @@
 #include "../main/mainworker.h"
 #include "../main/SQLHelper.h"
 #include "../main/WebServerHelper.h"
+#include "../notifications/NotificationHelper.h"
 
 #define RETRY_DELAY 30
 
@@ -107,7 +108,7 @@ void DomoticzTCP::OnData(const uint8_t* pData, size_t length)
 		}
 
 		if (m_recvBuffer.size() < 4 + (size_t)msgLen)
-			return; // incomplete frame — wait for more data
+			return; // incomplete frame, wait for more data
 
 		std::string szEncoded(m_recvBuffer.data() + 4, msgLen);
 		m_recvBuffer.erase(0, 4 + msgLen);
@@ -179,6 +180,12 @@ void DomoticzTCP::OnData(const uint8_t* pData, size_t length)
 			{
 				m_mainworker.CheckSceneCode(idx, Type, SubType, nValue, sValue.c_str(), m_Name);
 			}
+
+			// The remote server only syncs the value; run this server's own notification check so native device
+			// notifications fire on the receiving side too. Switch on/off notifications are already handled inside
+			// UpdateValue (CheckAndHandleSwitchNotification) and the generic check skips those, so switches are
+			// not notified twice.
+			m_notifications.CheckAndHandleNotification(idx, m_HwdID, DeviceID, Name, Unit, Type, SubType, nValue, sValue);
 		}
 		catch (const std::exception& e)
 		{
@@ -223,8 +230,11 @@ void DomoticzTCP::Do_Work()
 			mytime(&now);
 			if (now - m_tAuthSent >= 12)
 			{
-				Log(LOG_ERROR, "No data received from %s:%d after 12 seconds. The remote Domoticz may be running an older version that does not support the SIGNv%d protocol. Please update the remote Domoticz instance.",
-					m_szIPAddress.c_str(), m_usIPPort, REMOTE_PROTOCOL_VERSION);
+				// A current server sends nothing after a successful login until a shared device changes,
+				// so silence here is normal on a quiet system and is not evidence of an outdated remote.
+				// Keep this as a debug hint only, to avoid a false "please update the remote" error.
+				Debug(DEBUG_NORM, "No data received from %s:%d within 12 seconds after authentication (normal if no shared device has changed yet).",
+					m_szIPAddress.c_str(), m_usIPPort);
 				m_tAuthSent = 0; // log only once per connection
 			}
 		}

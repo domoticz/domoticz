@@ -29,6 +29,9 @@
 			overflow-y: hidden;
 			overflow-x: hidden;
 			-webkit-overflow-scrolling: touch;
+			/* the dashboard removes noselect from the body: a double click must not select device texts */
+			-webkit-user-select: none;
+			user-select: none;
 		}
 
 		.floorplan {
@@ -99,6 +102,16 @@
 			box-shadow: 0 0 0 1px rgba(0,0,0,0.55);
 		}
 		
+		/* out of the flow, so the preview does not push the dots away from the mouse */
+		#BulletImages {
+			position: absolute;
+			left: 50%;
+			bottom: 100%;
+			transform: translateX(-50%);
+			white-space: nowrap;
+			line-height: 0;
+		}
+
 		#BulletImages img {
 			display: none;
 			border: 2px solid white;

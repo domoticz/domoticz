@@ -33,6 +33,8 @@ nohup.out
 /Config/zwcfg_*.xml
 /makebetarob
 /plugins/manifest.xml
+/plugins/Joulo/joulo-data/
+/plugins/EpexPredictor/epex-data/
 install_manifest.txt
 .project
 .cproject

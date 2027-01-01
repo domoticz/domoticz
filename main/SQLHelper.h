@@ -324,13 +324,15 @@ public:
 	~CSQLHelper();
 
 	void SetDatabaseName(const std::string &DBName);
+	const std::string &GetDatabaseName() const { return m_dbase_name; }
 	void SetJournalMode(const std::string &mode);
 
 	bool OpenDatabase();
 	void CloseDatabase();
 
 	bool BackupDatabase(const std::string &OutputFile);
-	bool RestoreDatabase(const std::string &dbase);
+	/// Is this a database this version can restore? Logs why not.
+	bool IsRestorableDatabase(const std::string& sourceFilePath);
 	bool RestoreDatabaseFromFile(const std::string &sourceFilePath);
 
 	// Validates that a string is a real YYYY-MM-DD calendar date. Public so callers
@@ -474,6 +476,7 @@ public:
 	float GetCounterDivider(int metertype, int dType, float DefaultValue);
 
 	bool CalcMeterPrice(const uint64_t idx, const float divider, const char* szDateStart, const char* szDateEnd, float &price);
+	bool GetInternalEnergyTariffs(float& priceT1, float& priceT2, float& priceR1, float& priceR2);
 	bool CalcMultiMeterPrice(const uint64_t idx, const float divider, const char* szDateStart, const char* szDateEnd, float& price);
 	bool TransferDevice(const std::string& sOldIdx, const std::string&  sNewIdx);
 

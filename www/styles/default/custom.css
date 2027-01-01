@@ -13,3 +13,58 @@ wind-speed-frequency-chart {
     border-radius: 8px;
     margin-bottom: 10px;
 }
+
+/* --- Desktop dashboard: use the window width ---------------------------------
+   Bootstrap's .container grows in fixed steps (724, 940, 1170px), which leaves
+   wide margins on tablets. Only for this theme: other themes lay out the page
+   in their own way. */
+@media (min-width: 768px) {
+	/* tells the dashboard to keep long names clear of the value */
+	.dz-dash-wide {
+		--dz-fit-names: 1;
+	}
+	.container:where(.dz-dash-wide) {
+		width: auto;
+		max-width: 1600px;
+	}
+	/* a rule of its own: a browser without :has() drops the whole selector list */
+	body:where(:has(.dz-dash-wide)) .navbar .container {
+		width: auto;
+		max-width: 1600px;
+	}
+	/* line the logo and menu up with the cards */
+	body:where(:has(.dz-dash-wide)) .navbar .container {
+		padding: 0 15px;
+	}
+	body:where(:has(.dz-dash-wide)) .navbar .brand {
+		margin-left: 0;
+	}
+	.row:where(.dz-dash-wide *) {
+		margin-left: -16px;
+	}
+	.span4:where(.dz-dash-wide *) {
+		width: calc(100% / 3 - 16px);
+		margin-left: 16px;
+	}
+	.span3:where(.dz-dash-wide *) {
+		width: calc(25% - 16px);
+		margin-left: 16px;
+	}
+	/* the card is its column minus its own padding, else the last column is cut off */
+	body .dz-dash-wide table#itemtable tbody tr,
+	body .dz-dash-wide table#itemtablenotype tbody tr,
+	body .dz-dash-wide table#itemtablenostatus tbody tr,
+	body .dz-dash-wide table#itemtablesmall tbody tr,
+	body .dz-dash-wide table#itemtabledoubleicon tbody tr,
+	body .dz-dash-wide table#itemtabletrippleicon tbody tr,
+	body .dz-dash-wide table#itemtablesmalldoubleicon tbody tr,
+	body .dz-dash-wide table#itemtablesmalltrippleicon tbody tr {
+		width: calc(100% - 10px);
+	}
+}
+/* four columns are too narrow for the cards on a small or upright screen (tablets): show three */
+@media (min-width: 768px) and (max-width: 999px), (min-width: 768px) and (max-width: 1199px) and (orientation: portrait) {
+	.span3:where(.dz-dash-wide *) {
+		width: calc(100% / 3 - 16px);
+	}
+}

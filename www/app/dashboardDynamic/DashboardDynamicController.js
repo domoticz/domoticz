@@ -40,6 +40,7 @@ define([
     'dashboardDynamic/widgets/ddHtmlWidget.widget',
     'dashboardDynamic/widgets/ddKwhSummary.widget',
     'dashboardDynamic/widgets/ddGasSummary.widget',
+    'dashboardDynamic/widgets/ddEnergyWeather.widget',
     'dashboardDynamic/widgets/ddP1Electricity.widget',
     'dashboardDynamic/widgets/ddTextSensor.widget',
     'dashboardDynamic/widgets/ddBatteryStatus.widget',
@@ -203,6 +204,15 @@ define([
         };
 
         // ── Private helpers ────────────────────────────────────
+        // Another (saved) dashboard became active while in edit mode: Cancel must restore
+        // that dashboard, not the snapshot of the one that was active when edit mode started.
+        function resetEditSnapshot() {
+            if (!$scope.editMode) { return; }
+            _savedDataSnapshot = angular.copy($scope.activeData);
+            $scope.isDirty = false;
+            $scope.designPanel.open = false;
+        }
+
         function loadLayout(id) {
             $scope.loading = true;
             $scope.error   = null;
@@ -212,7 +222,8 @@ define([
                     name:      full.name,
                     isDefault: full.isDefault
                 };
-                $scope.activeData = full.layout || { version: 1, widgets: [] };
+                $scope.activeData = full.layout || dashboardDynamicService.migrateLayout({ version: 1, widgets: [] });
+                resetEditSnapshot();
                 refreshGrid();
                 $scope.loading = false;
             }).catch(function(err) {
@@ -225,8 +236,8 @@ define([
         function createStarterLayout() {
             var meta = { id: dashboardDynamicService.generateId(), name: 'Dashboard', isDefault: true };
             var data = {
-                version:   1,
-                columns:   12,
+                version:   dashboardDynamicService.LAYOUT_VERSION,
+                columns:   dashboardDynamicService.GRID_COLUMNS,
                 rowHeight: 60,
                 margin:    8,
                 animate:   true,
@@ -234,7 +245,7 @@ define([
             };
             return $http.get('json.htm?type=command&param=getdevices&filter=all&used=true&favorite=1&order=%5BOrder%5D')
                 .then(function(resp) {
-                    data.widgets = buildFavoritesWidgets(resp.data.result || []);
+                    data.widgets = dashboardDynamicService.buildFavoritesWidgets(resp.data.result || []);
                 })
                 .catch(function() {
                     data.widgets = [];
@@ -361,6 +372,7 @@ define([
             } else {
                 // Exiting edit mode — save if there are unsaved changes
                 $scope.showLibrary = false;
+                $scope.designPanel.open = false;
                 if ($scope.isDirty) {
                     $scope.saveCurrentLayout().then(function() {
                         _savedDataSnapshot = null;
@@ -384,6 +396,7 @@ define([
                 $scope.editMode    = false;
                 $scope.showLibrary = false;
                 $scope.isDirty     = false;
+                $scope.designPanel.open = false;
                 refreshGrid();
                 if (_kioskWasActive) { _kioskWasActive = false; $scope.startKiosk(); }
             }
@@ -452,11 +465,20 @@ define([
 
         $scope.saveCurrentLayout = function() {
             if (!$scope.activeLayout || !$scope.activeData) { return $q.when(); }
+            // The first save gives a layout its design width: the width it was arranged at.
+            // A window narrower than DESIGN_MIN (a phone) leaves it unset.
+            var newDesignWidth = false;
+            if ($scope.designState() === 'unset' && validDesignWidth($scope.frameWidth)) {
+                $scope.activeData.designWidth = $scope.frameWidth;
+                newDesignWidth = true;
+            }
             return dashboardDynamicService.saveLayout($scope.activeLayout, $scope.activeData)
                 .then(function() {
                     $scope.isDirty = false;
                     _savedDataSnapshot = angular.copy($scope.activeData);
-                    ddToast.success('Dashboard saved');
+                    ddToast.success(newDesignWidth
+                        ? 'Dashboard saved, designed for ' + $scope.activeData.designWidth + ' px wide'
+                        : 'Dashboard saved');
                 })
                 .catch(function(err) {
                     ddToast.error('Save failed: ' + (err || 'Unknown error'));
@@ -531,6 +553,7 @@ define([
                             if (result.replace) {
                                 return dashboardDynamicService.saveLayout(result.meta, result.data).then(function() {
                                     $scope.activeData = result.data;
+                                    resetEditSnapshot();
                                     refreshGrid();
                                     ddToast.success('Dashboard replaced');
                                 });
@@ -539,6 +562,7 @@ define([
                                     $scope.layouts.push(result.meta);
                                     $scope.activeLayout = result.meta;
                                     $scope.activeData   = result.data;
+                                    resetEditSnapshot();
                                     refreshGrid();
                                     ddToast.success('Imported: ' + result.meta.name);
                                 });
@@ -567,6 +591,10 @@ define([
             if (e.keyCode === 27 && $('.modal.in').length) { return; }
             if (e.keyCode === 27 && $scope.kioskActive) {
                 $scope.$apply(function() { $scope.stopKiosk(); });
+                return;
+            }
+            if (e.keyCode === 27 && $scope.editMode && $scope.designPanel.open) {
+                $scope.$apply(function() { $scope.designPanel.open = false; });
                 return;
             }
             if (e.keyCode === 27 && $scope.editMode) {
@@ -602,6 +630,146 @@ define([
         }
         syncNavbarHeight();
         window.addEventListener('resize', syncNavbarHeight);
+
+        // ── Design width ──────────────────────────────────────
+        // A layout stores the width it was arranged at (designWidth, in px). On a narrower
+        // screen view mode shows the whole grid at that width, zoomed out (cards, text and
+        // icons together, not lower than MIN_SCALE). On a wider screen the grid fills the
+        // window as before. Edit mode shows the grid at exactly the design width, unzoomed,
+        // because GridStack drag and resize do not work on a zoomed grid.
+        // designWidth undefined = not set yet (taken from the window on the next save), 0 = off.
+        // In kiosk mode (a wall display nobody scrolls) the floor does not apply: the whole
+        // dashboard always fits. Browsers without CSS zoom (Firefox before 126) keep today's behaviour.
+        var MIN_SCALE  = 0.6;
+        var DESIGN_MIN = 600;    // the grid's own CSS min-width
+        var DESIGN_MAX = 7680;
+        var ZOOM_OK    = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('zoom', '0.5');
+        $scope.frameWidth  = 0;
+        $scope.designPanel = { open: false, choice: 'window', other: 1280 };
+
+        function validDesignWidth(v) {
+            return v >= DESIGN_MIN && v <= DESIGN_MAX;
+        }
+
+        // Out of range values (a hand-edited or imported layout) count as off
+        function getDesignWidth() {
+            var dw = $scope.activeData ? parseInt($scope.activeData.designWidth, 10) : 0;
+            return validDesignWidth(dw) ? dw : 0;
+        }
+        $scope.designWidthValue = getDesignWidth;
+
+        $scope.designState = function() {
+            if (!$scope.activeData || !$scope.frameWidth) { return ''; }
+            var v = $scope.activeData.designWidth;
+            if (v === undefined || v === null || v === '') { return 'unset'; }
+            var dw = getDesignWidth();
+            if (!dw) { return 'off'; }
+            return Math.abs($scope.frameWidth - dw) > 16 ? 'differs' : 'match';
+        };
+
+        var _lastAvail = 0, _resizeEventTimer = null;
+        function applyDesignWidth() {
+            var frame = document.querySelector('.dd-page .dd-grid-frame');
+            if (!frame) { return; }
+            var root  = document.documentElement.classList;
+            var avail = Math.round(frame.clientWidth);
+            var dw = getDesignWidth(), width = '', zoom = '';
+            var mode = dw + ($scope.kioskActive ? 'k' : '');
+            var willScale = !!(avail && dw && ZOOM_OK && !$scope.editMode && avail < dw);
+            // While scaled, keep room for the page scrollbar so it appearing or disappearing
+            // (the zoom changes the page height) does not change the available width.
+            // Switch it first and measure again, so the zoom is computed for the final width.
+            if (willScale !== root.contains('dd-stable-gutter')) {
+                root.toggle('dd-stable-gutter', willScale);
+                avail = Math.round(frame.clientWidth);
+            }
+            if (avail && avail !== $scope.frameWidth) {
+                $scope.$evalAsync(function() { $scope.frameWidth = avail; });
+            }
+            var grid = frame.querySelector('.dd-grid');
+            if (!grid || !avail) { return; }
+            if (dw && $scope.editMode) {
+                width = dw + 'px';
+            } else if (willScale) {
+                var scaled = grid.style.zoom && grid.getAttribute('data-dd-design') === mode;
+                // A zoom change can add or remove the page scrollbar, which changes the width again;
+                // ignore such small steps so the zoom does not flip back and forth.
+                if (scaled && Math.abs(avail - _lastAvail) < 20) { return; }
+                var minScale = $scope.kioskActive ? 0 : MIN_SCALE;
+                width = dw + 'px';
+                zoom  = String(Math.round(Math.max(minScale, avail / dw) * 1000) / 1000);
+            }
+            var key = width + '|' + zoom;
+            if (grid.getAttribute('data-dd-scale') === key) { return; }
+            _lastAvail = avail;
+            grid.setAttribute('data-dd-scale', key);
+            grid.setAttribute('data-dd-design', mode);
+            grid.style.width    = width;
+            grid.style.minWidth = width ? '0' : '';
+            grid.style.zoom     = zoom;
+            // Widgets that size themselves on a window resize (charts) follow the new grid width
+            if (_resizeEventTimer) { $timeout.cancel(_resizeEventTimer); }
+            _resizeEventTimer = $timeout(function() {
+                _resizeEventTimer = null;
+                window.dispatchEvent(new Event('resize'));
+            }, 50, false);
+        }
+
+        var _designTimer = null;
+        function scheduleDesignWidth() {
+            if (_designTimer) { $timeout.cancel(_designTimer); }
+            _designTimer = $timeout(function() { _designTimer = null; applyDesignWidth(); }, 0, false);
+        }
+        $scope.$watchGroup(['editMode', 'gridReady', 'loading', 'activeData', 'activeData.designWidth', 'kioskActive'], scheduleDesignWidth);
+        window.addEventListener('resize', scheduleDesignWidth);
+        var _frameObserver = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            _frameObserver = new ResizeObserver(scheduleDesignWidth);
+            $timeout(function() {
+                var frame = document.querySelector('.dd-page .dd-grid-frame');
+                if (frame && _frameObserver) { _frameObserver.observe(frame); }
+            }, 0, false);
+        }
+
+        $scope.useWindowWidth = function() {
+            if (!$scope.activeData || !validDesignWidth($scope.frameWidth)) {
+                ddToast.error('The window is too narrow, the design width must be at least ' + DESIGN_MIN + ' px');
+                return;
+            }
+            $scope.activeData.designWidth = $scope.frameWidth;
+            $scope.designPanel.open = false;
+            $scope.isDirty = true;
+        };
+
+        $scope.openDesignPanel = function() {
+            var v  = $scope.activeData && $scope.activeData.designWidth;
+            var dw = getDesignWidth();
+            $scope.designPanel.choice = dw ? 'current' : (v === 0 ? 'off' : 'window');
+            $scope.designPanel.other  = dw || $scope.frameWidth || 1280;
+            $scope.designPanel.open   = true;
+        };
+
+        $scope.closeDesignPanel = function() {
+            $scope.designPanel.open = false;
+        };
+
+        $scope.applyDesignPanel = function() {
+            if (!$scope.activeData) { return; }
+            var p = $scope.designPanel, v;
+            if (p.choice === 'current') { p.open = false; return; }
+            if (p.choice === 'off') {
+                v = 0;
+            } else {
+                v = Math.round(p.choice === 'window' ? $scope.frameWidth : +p.other);
+                if (!validDesignWidth(v)) {
+                    ddToast.error('The design width must be between ' + DESIGN_MIN + ' and ' + DESIGN_MAX + ' px');
+                    return;
+                }
+            }
+            $scope.activeData.designWidth = v;
+            p.open = false;
+            $scope.isDirty = true;
+        };
 
         // ── Standby activity listeners ────────────────────────
         var _standbyActivityEvents = ['mousemove', 'touchstart', 'keydown', 'click'];
@@ -670,107 +838,11 @@ define([
         };
 
         // ── Reset to favorites layout ─────────────────────────
-        function categorizeFavorites(devices) {
-            var result = { lights: [], temperature: [], weather: [], utility: [] };
-            devices.forEach(function(d) {
-                // Skip scenes/groups — handled separately via getscenes
-                if (d.Type.indexOf('Scene') === 0 || d.Type.indexOf('Group') === 0) { return; }
-
-                if (d.Type.indexOf('Light')        === 0 || d.Type.indexOf('Security') === 0 ||
-                    d.Type.indexOf('Blind')        === 0 || d.Type.indexOf('Curtain')  === 0 ||
-                    d.Type.indexOf('Color Switch') === 0 || d.Type.indexOf('Chime')    === 0 ||
-                    d.Type.indexOf('Thermostat')   === 0 || d.Type.indexOf('Heating')  === 0 ||
-                    d.Type.indexOf('ASA')          === 0 || d.Type.indexOf('Fan')      === 0 ||
-                    d.SubType === 'Smartwares Mode' || d.SubType === 'Relay' ||
-                    (d.SubType && (d.SubType.indexOf('Itho') === 0 || d.SubType.indexOf('Lucci') === 0 ||
-                                   d.SubType.indexOf('Westinghouse') === 0 || d.SubType.indexOf('Falmec') === 0)) ||
-                    (d.Type.indexOf('Value') === 0 && typeof d.SwitchType !== 'undefined')
-                ) {
-                    result.lights.push(d);
-                } else if (typeof d.Temp !== 'undefined' || typeof d.Humidity !== 'undefined' || typeof d.Chill !== 'undefined') {
-                    result.temperature.push(d);
-                    if (typeof d.Rain !== 'undefined' || typeof d.Visibility !== 'undefined' ||
-                        typeof d.UVI  !== 'undefined' || typeof d.Radiation  !== 'undefined' ||
-                        typeof d.Direction !== 'undefined' || typeof d.Barometer !== 'undefined') {
-                        result.weather.push(d);
-                    }
-                } else if (typeof d.Rain !== 'undefined' || typeof d.Visibility !== 'undefined' ||
-                           typeof d.UVI  !== 'undefined' || typeof d.Radiation  !== 'undefined' ||
-                           typeof d.Direction !== 'undefined' || typeof d.Barometer !== 'undefined') {
-                    result.weather.push(d);
-                } else if (
-                    d.Type === 'Lux'          || d.Type === 'Air Quality'  || d.Type === 'Counter'  ||
-                    d.Type === 'Current'      || d.Type === 'Energy'       || d.Type === 'Current/Energy' ||
-                    d.Type === 'Power'        || d.Type === 'Gas'          || d.Type === 'Water'    ||
-                    d.Type === 'Weight'       || d.Type === 'Usage'        || d.Type === 'Radiator 1' ||
-                    d.Type === 'P1 Smart Meter' ||
-                    d.SubType === 'kWh'       || d.SubType === 'Percentage' || d.SubType === 'Voltage' ||
-                    d.SubType === 'Distance'  || d.SubType === 'Current'   || d.SubType === 'Text'  ||
-                    d.SubType === 'Alert'     || d.SubType === 'Pressure'  || d.SubType === 'A/D'   ||
-                    d.SubType === 'Thermostat Mode' || d.SubType === 'Thermostat Fan Mode' ||
-                    d.SubType === 'Fan'       || d.SubType === 'Smartwares' || d.SubType === 'Waterflow' ||
-                    d.SubType === 'Sound Level' || d.SubType === 'Custom Sensor' ||
-                    d.SubType === 'Thermostat Clock' || d.SubType === 'Soil Moisture' ||
-                    d.SubType === 'Leaf Wetness' ||
-                    d.SubType === 'Gas'       || d.SwitchType === 'Gas'    || d.SwitchTypeVal === 1 ||
-                    d.SubType === 'Counter Incremental' || d.SubType === 'Managed Counter' ||
-                    (d.Type === 'Setpoint' && d.SubType === 'SetPoint')
-                ) {
-                    result.utility.push(d);
-                } else {
-                    // Catch-all: any favorited device that doesn't fit a known category
-                    // goes to utility so it always appears on the dashboard
-                    result.utility.push(d);
-                }
-            });
-            return result;
-        }
-
-        function buildFavoritesWidgets(all) {
-            var cats    = categorizeFavorites(all);
-            var scenes  = all.filter(function(d) {
-                return d.Type.indexOf('Scene') === 0 || d.Type.indexOf('Group') === 0;
-            });
-            var widgets = [];
-            var y       = 0;
-            var COLS    = 4, W = 3, H = 2, HEADER_H = 1;
-
-            function addSection(label, items, widgetType, configKey) {
-                widgetType = widgetType || 'dz-device';
-                configKey  = configKey  || 'deviceIdx';
-                if (!items.length) { return; }
-                widgets.push({
-                    id: dashboardDynamicService.generateId(), type: 'text-note',
-                    x: 0, y: y, w: 12, h: HEADER_H, minH: 1,
-                    config: { content: label, fontSize: 16, textAlign: 'left' }
-                });
-                y += HEADER_H;
-                items.forEach(function(item, i) {
-                    var cfg = {};
-                    cfg[configKey] = String(item.idx);
-                    widgets.push({
-                        id: dashboardDynamicService.generateId(), type: widgetType,
-                        x: (i % COLS) * W, y: y + Math.floor(i / COLS) * H,
-                        w: W, h: H, config: cfg
-                    });
-                });
-                y += Math.ceil(items.length / COLS) * H;
-            }
-
-            addSection('Scenes:',          scenes,  'dz-scene', 'sceneIdx');
-            addSection('Lights/Switches:', cats.lights);
-            addSection('Temperature:',     cats.temperature);
-            addSection('Weather:',         cats.weather);
-            addSection('Utility:',         cats.utility);
-
-            return widgets;
-        }
-
         $scope.resetToFavorites = function() {
             bootbox.confirm('Replace all widgets with the favorites layout?').then(function() {
                 $http.get('json.htm?type=command&param=getdevices&filter=all&used=true&favorite=1&order=%5BOrder%5D')
                     .then(function(resp) {
-                        $scope.activeData.widgets = buildFavoritesWidgets(resp.data.result || []);
+                        $scope.activeData.widgets = dashboardDynamicService.buildFavoritesWidgets(resp.data.result || []);
                         $scope.isDirty = true;
                         refreshGrid();
                     })
@@ -788,7 +860,7 @@ define([
                 if (existing.length) { name = name + ' ' + (existing.length + 1); }
                 var id        = dashboardDynamicService.generateId();
                 var isFirst   = $scope.layouts.length === 0;
-                var emptyData = { version: 1, columns: 12, rowHeight: 60, margin: 8, animate: true, widgets: [] };
+                var emptyData = { version: dashboardDynamicService.LAYOUT_VERSION, columns: dashboardDynamicService.GRID_COLUMNS, rowHeight: 60, margin: 8, animate: true, widgets: [] };
                 dashboardDynamicService.saveLayout({ id: id, name: name, isDefault: isFirst }, emptyData)
                     .then(function() {
                         $scope.layouts.push({ id: id, name: name, isDefault: isFirst, updated: new Date().toISOString() });
@@ -818,6 +890,7 @@ define([
                 $scope.activeLayout = newMeta;
                 $scope.activeData   = newData;
                 $scope.isDirty      = false;
+                resetEditSnapshot();
                 try { localStorage.setItem(LS_KEY, newMeta.id); } catch(e) {}
                 refreshGrid();
                 ddToast.success('Dashboard duplicated');
@@ -937,6 +1010,11 @@ define([
                 document.removeEventListener(ev, resetStandbyTimer);
             });
             window.removeEventListener('resize', syncNavbarHeight);
+            window.removeEventListener('resize', scheduleDesignWidth);
+            if (_frameObserver) { _frameObserver.disconnect(); _frameObserver = null; }
+            if (_designTimer) { $timeout.cancel(_designTimer); }
+            if (_resizeEventTimer) { $timeout.cancel(_resizeEventTimer); }
+            document.documentElement.classList.remove('dd-stable-gutter');
             _body.style.removeProperty('--dd-navbar-h');
             if (_standbyTimer) { $timeout.cancel(_standbyTimer); }
             _body.classList.remove('dd-navbar-hidden');

@@ -40,7 +40,7 @@ C1WireByKernel::C1WireByKernel(C1Wire *C1WireBase)
 C1WireByKernel::~C1WireByKernel()
 {
 	RequestStop();
-	_t1WireDevice device;
+	_t1WireDevice device{}; // no family, only there to wake the thread up
 	DeviceState deviceState(device);
 	m_PendingChanges.push_back(deviceState); // wake up thread with dummy item
 	if (m_thread)
@@ -71,8 +71,15 @@ void C1WireByKernel::ThreadFunction()
 	{
 		while (!IsStopRequested(0))
 		{
-			// Read state of all devices
-			ReadStates();
+			// Not before PrepareDevices() is done, from then on only this thread changes the list
+			if (m_bPrepared)
+			{
+				// Add the devices that were connected after the start
+				ThreadBuildDevicesList();
+
+				// Read state of all devices
+				ReadStates();
+			}
 
 			// Wait only if no pending changes
 			std::unique_lock<std::mutex> lock(m_PendingChangesMutex);
@@ -108,8 +115,9 @@ void C1WireByKernel::ReadStates()
 			case programmable_resolution_digital_thermometer:
 			case Temperature_memory:
 			{
+				float temperature = ThreadReadRawDataHighPrecisionDigitalThermometer(device->GetDevice().filename);
 				Locker l(m_Mutex);
-				device->m_Temperature = ThreadReadRawDataHighPrecisionDigitalThermometer(device->GetDevice().filename);
+				device->m_Temperature = temperature;
 				break;
 			}
 			case dual_channel_addressable_switch:
@@ -147,8 +155,18 @@ void C1WireByKernel::ReadStates()
 		catch (const OneWireReadErrorException& e)
 		{
 			m_p1WireBase->Log(LOG_ERROR, "%s", e.what());
-			if ( device->GetDevice().family == Temperature_memory ){
-			    device->m_Temperature = -1000.0F; //invalid temperature
+			switch (device->GetDevice().family)
+			{
+			case high_precision_digital_thermometer:
+			case programmable_resolution_digital_thermometer:
+			case Temperature_memory:
+			{
+				Locker l(m_Mutex);
+				device->m_Temperature = -1000.0F; // invalid, so the last reading is not reported again
+				break;
+			}
+			default: // the switches keep their state, m_DigitalIo shares its memory with m_Temperature
+				break;
 			}
 		}
 	}
@@ -207,10 +225,6 @@ void C1WireByKernel::ThreadBuildDevicesList()
 	struct dirent *ent;
 	if ((dir = opendir(Wire1_Base_Dir)) != nullptr)
 	{
-		for (auto &m_Device : m_Devices)
-			delete m_Device.second;
-
-		m_Devices.clear();
 		while ((ent = readdir(dir)) != nullptr)
 		{
 			std::string directoryName=ent->d_name;
@@ -225,13 +239,13 @@ void C1WireByKernel::ThreadBuildDevicesList()
 
 				infile.open(catfile.c_str());
 				if (!infile.is_open())
-					return;
+					continue;
 
 				Locker l(m_Mutex);
 				while (!infile.eof())
 				{
 					getline(infile, sLine);
-					if (!sLine.empty() && sLine.find("not found.") == std::string::npos)
+					if (!sLine.empty() && sLine.find("not found.") == std::string::npos && m_KnownNames.insert(sLine).second)
 					{
 						// Get the device from it's name
 						_t1WireDevice device;
@@ -286,6 +300,7 @@ float C1WireByKernel::GetTemperature(const _t1WireDevice& device) const
 	case programmable_resolution_digital_thermometer:
 	case Temperature_memory:
 	{
+		Locker l(m_Mutex);
 		auto devIt = m_Devices.find(device.devid);
 		return (devIt == m_Devices.end()) ? -1000.0F : (*devIt).second->m_Temperature;
 	}
@@ -336,9 +351,10 @@ unsigned int C1WireByKernel::GetNbChannels(const _t1WireDevice& /*device*/) cons
 	return 0;// Device not supported in kernel mode (maybe later...), use OWFS solution.
 }
 
-unsigned long C1WireByKernel::GetCounter(const _t1WireDevice& /*device*/, int /*unit*/) const
+bool C1WireByKernel::GetCounter(const _t1WireDevice& /*device*/, int /*unit*/, unsigned long& counter) const
 {
-	return 0;// Device not supported in kernel mode (maybe later...), use OWFS solution.
+	counter = 0; // Device not supported in kernel mode (maybe later...), use OWFS solution.
+	return true;
 }
 
 int C1WireByKernel::GetVoltage(const _t1WireDevice& /*device*/, int /*unit*/) const
@@ -359,6 +375,7 @@ void C1WireByKernel::PrepareDevices()
 {
 	ThreadBuildDevicesList();
 	ReadStates();
+	m_bPrepared = true;
 }
 
 float C1WireByKernel::ThreadReadRawDataHighPrecisionDigitalThermometer(const std::string& deviceFileName) const
@@ -382,7 +399,8 @@ float C1WireByKernel::ThreadReadRawDataHighPrecisionDigitalThermometer(const std
 			size_t tpos;
 			if (sLine.find("crc=") != std::string::npos)
 			{
-				if (sLine.find("YES") != std::string::npos)
+				// A data line shorted to ground reads as nine 0x00 bytes. Their CRC is 0 too, so the kernel says YES.
+				if (sLine.find("YES") != std::string::npos && sLine.compare(0, 26, "00 00 00 00 00 00 00 00 00") != 0)
 					bFoundCrcOk = true;
 			}
 			else if ((tpos = sLine.find(tag)) != std::string::npos)
@@ -454,6 +472,7 @@ unsigned char C1WireByKernel::ThreadReadRawData8ChannelAddressableSwitch(const s
 
 void C1WireByKernel::SetLightState(const std::string& sId, int unit, bool value, const unsigned int /*level*/)
 {
+	Locker l(m_Mutex);
 	auto it = m_Devices.find(sId);
 	if (it == m_Devices.end())
 		return;
@@ -469,7 +488,6 @@ void C1WireByKernel::SetLightState(const std::string& sId, int unit, bool value,
 		DeviceState deviceState(device);
 		deviceState.m_Unit = unit;
 		deviceState.m_DigitalIo[unit] = value;
-		Locker l(m_Mutex);
 		m_Devices[device.devid]->m_DigitalIo[unit] = value;
 		m_PendingChanges.push_back(deviceState);
 		break;
@@ -481,7 +499,6 @@ void C1WireByKernel::SetLightState(const std::string& sId, int unit, bool value,
 		DeviceState deviceState(device);
 		deviceState.m_Unit = unit;
 		deviceState.m_DigitalIo[unit] = value;
-		Locker l(m_Mutex);
 		m_Devices[device.devid]->m_DigitalIo[unit] = value;
 		m_PendingChanges.push_back(deviceState);
 		break;

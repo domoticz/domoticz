@@ -80,6 +80,9 @@ define(['app'], function (app) {
                     date: item.d
                 });
             });
+            if (dataPoints.length > 0 && dataPoints[0].x > 1) {
+                dataPoints.unshift({ x: 1, y: 0, date: String(yr) + '-01-01' });
+            }
             return dataPoints;
         }
 
@@ -127,7 +130,12 @@ define(['app'], function (app) {
 
             self.chartDefinition = {
                 chart: { type: 'spline', zoomType: 'x' },
-                title: null,
+                title: { text: null },
+                exporting: {
+                    chartOptions: {
+                        title: { text: self.chartTitle }
+                    }
+                },
                 xAxis: {
                     min: 1,
                     max: leap ? 366 : 365,

@@ -4,6 +4,41 @@ function formatBytes(bytes) {
 	return (bytes / 1048576).toFixed(1) + ' MB';
 }
 
+// iOS/iPadOS 27 reloads the whole document when a page served over plain http moves to
+// another fragment (link, location.hash, location = '#...'), and again when the history
+// later crosses such an entry, which breaks the Back buttons. Entries made with
+// history.pushState are not affected, so on those devices every route change goes through it.
+var dzHashNavViaPushState = (function () {
+	var ua = navigator.userAgent || '';
+	var isAppleTouch = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+	return isAppleTouch && window.location.protocol === 'http:' && !!(window.history && window.history.pushState);
+})();
+
+if (dzHashNavViaPushState) {
+	// AngularJS only picks pushState over location.hash when the entry's state differs from
+	// the null it passes, so every entry is given a non-null state.
+	['pushState', 'replaceState'].forEach(function (name) {
+		var original = window.history[name];
+		window.history[name] = function (state, title, url) {
+			return original.call(window.history, (state === null || state === undefined) ? { dzNav: true } : state, title, url);
+		};
+	});
+	window.history.replaceState(window.history.state, '', window.location.href);
+}
+
+// Route change from code outside AngularJS; use instead of assigning window.location a '#...' value.
+function dzNavigateHash(hash) {
+	if (!dzHashNavViaPushState) {
+		window.location.hash = hash;
+		return;
+	}
+	if (window.location.hash === hash) {
+		return;
+	}
+	window.history.pushState(null, '', hash);
+	window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }));
+}
+
 define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.permissions', 'domoticz.api', 'livesocket', 'devices/deviceFactory', 'ui-grid', 'highcharts-ng', 'angular-tree-control', 'ngDraggable', 'ngSanitize', 'angular-md5', 'ui.bootstrap', 'angular.directives-round-progress', 'angular.scrollglue'], function (angularAMD, appRoutesModule, appConstantsModule, appNotificationsModule, appPermissionsModule, apiModule, websocketModule, deviceFactory) {
 	var app = angular.module('domoticz', [
 		'ngRoute', 'ui.grid', 'ngSanitize',
@@ -225,7 +260,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 			}
 			return url.indexOf(window.location.origin + '/') === 0;
 		};
-		var logsOutUserOn401 = ['$q', '$location', 'permissions', function ($q, $location, permissions) {
+		var logsOutUserOn401 = ['$q', 'permissions', function ($q, permissions) {
 			return {
 				request: function (config) {
 					return config || $q.when(config);
@@ -238,17 +273,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 				},
 				responseError: function (response) {
 					if (response && response.status === 401 && isDomoticzRequest(response.config)) {
-						if (window.needsSetup) {
-							$location.path('/SetupWizard');
-						} else {
-							var permissionList = {
-								isloggedin: false,
-								rights: -1,
-								user: ''
-							};
-							permissions.setPermissions(permissionList);
-							$location.path('/Login');
-						}
+						permissions.endSession();
 						return $q.reject(response);
 					}
 					return $q.reject(response);
@@ -444,6 +469,9 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 			if (typeof $rootScope.config.DegreeDaysBaseTemperature != 'undefined') {
 				$.myglobals.DegreeDaysBaseTemperature = $rootScope.config.DegreeDaysBaseTemperature;
 			}
+			if (typeof $rootScope.config.CoolingDegreeDaysBaseTemperature != 'undefined') {
+				$.myglobals.CoolingDegreeDaysBaseTemperature = $rootScope.config.CoolingDegreeDaysBaseTemperature;
+			}
 			if (typeof $rootScope.config.PriceResolution != 'undefined') {
 				$.myglobals.PriceResolution = parseInt($rootScope.config.PriceResolution) || 60;
 			} else {
@@ -471,6 +499,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 			IconStyle: 0,
 			TempScale: 1.0,
 			DegreeDaysBaseTemperature: 18.0,
+			CoolingDegreeDaysBaseTemperature: 22.0,
 			PriceResolution: 60,
 			TempSign: "C",
 			WindScale: 3.600000143051148,
@@ -511,6 +540,7 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 						$rootScope.config.language = data.language;
 						$rootScope.config.CurrencySign = data.CurrencySign;
 						$rootScope.config.DegreeDaysBaseTemperature = data.DegreeDaysBaseTemperature;
+							$rootScope.config.CoolingDegreeDaysBaseTemperature = data.CoolingDegreeDaysBaseTemperature;
 						$rootScope.config.PriceResolution = data.PriceResolution;
 						$rootScope.config.EnableTabDashboard = data.result.EnableTabDashboard,
 						$rootScope.config.EnableTabFloorplans = data.result.EnableTabFloorplans;
@@ -656,6 +686,10 @@ define(['angularAMD', 'app.routes', 'app.constants', 'app.notifications', 'app.p
 								});
 							});
 						}
+						// The server lists the templates folder in directory order, which is not alphabetical on Linux
+						items.sort(function (a, b) {
+							return a.text.localeCompare(b.text, undefined, { numeric: true, sensitivity: 'base' });
+						});
 						if (items.length > 0) {
 							var $custommenuLi = $(".clcustommenu");
 							var $custommenuToggle = $custommenuLi.find('> a');

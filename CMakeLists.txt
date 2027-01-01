@@ -178,6 +178,7 @@ main/Helper.cpp
 main/HTMLSanitizer.cpp
 main/IFTTT.cpp
 main/json_helper.cpp
+main/JinjaLite.cpp
 main/KWHStats.cpp
 main/localtime_r.cpp
 main/lsignal.cpp
@@ -208,6 +209,7 @@ main/WebServerHandleGraphDay.cpp
 main/WebServerHandleGraphHour.cpp
 main/WebServerHandleGraphMonthYear.cpp
 main/WebServerHandleGraphUtils.cpp
+main/EnergyBalance.cpp
 main/WebServerHandleGraphWeek.cpp
 main/WebServerHelper.cpp
 main/WindCalculation.cpp
@@ -365,6 +367,17 @@ hardware/S0MeterSerial.cpp
 hardware/S0MeterTCP.cpp
 hardware/SatelIntegra.cpp
 hardware/SBFSpot.cpp
+hardware/Shelly.cpp
+hardware/ShellyCoap.cpp
+hardware/ShellyConnection.cpp
+hardware/ShellyGen1.cpp
+hardware/ShellyGen1Coiot.cpp
+hardware/ShellyGen2.cpp
+hardware/ShellyGen2Push.cpp
+hardware/ShellyHttp.cpp
+hardware/ShellyIdentify.cpp
+hardware/ShellyMapping.cpp
+hardware/ShellyScan.cpp
 hardware/serial/serial.cpp
 hardware/serial/impl/unix.cpp
 hardware/SolarEdgeAPI.cpp
@@ -576,8 +589,8 @@ MESSAGE(STATUS "###########################")
 # The version number. Keep in sync with VERSION_MAJOR/VERSION_MINOR in
 # main/appversion.h, which is what the running application reports; these two
 # only feed the CPack package name and had drifted a release behind.
-set (domoticz_VERSION_MAJOR 2026)
-set (domoticz_VERSION_MINOR 4)
+set (domoticz_VERSION_MAJOR 2027)
+set (domoticz_VERSION_MINOR 1)
 set (domoticz_VERSION_PATCH ${ProjectRevision})
 
 # explicitly say that the executable depends on the revisiontag

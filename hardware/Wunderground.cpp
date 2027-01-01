@@ -10,6 +10,9 @@
 #include "../main/mainworker.h"
 #include "../main/SQLHelper.h"
 
+// Verified when the user has asked for that in the settings
+static const HTTPClient::CloudHosts s_CloudHosts{ "weather.com", "wunderground.com" };
+
 #ifdef _DEBUG
 	//#define DEBUG_WUNDERGROUNDR
 	//#define DEBUG_WUNDERGROUNDW
@@ -122,8 +125,7 @@ std::string CWunderground::GetForecastURL()
 {
 	std::stringstream sURL;
 	std::string szLoc = CURLEncode::URLEncode(m_Location);
-	sURL << "https://api.weather.com/v3/location/point?geocode=" << szLoc << "&language=en-US&format=json&apiKey=" << m_APIKey;
-	sURL << "http://www.wunderground.com/cgi-bin/findweather/getForecast?query=" << szLoc;
+	sURL << "https://www.wunderground.com/cgi-bin/findweather/getForecast?query=" << szLoc;
 	return sURL.str();
 }
 

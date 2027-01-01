@@ -44,7 +44,7 @@ function makeSVGnode(tag, attrs, text, title) {
         else if ((k === 'ontouchstart' || k === 'ontouchend') && attrs[k]) {
             // Use addEventListener instead of inline attribute so we can mark as passive.
             // Neither handler calls preventDefault(), so passive:true is safe.
-            el.addEventListener(k.slice(2), new Function(attrs[k]), { passive: true });
+            el.addEventListener(k.slice(2), new Function('event', attrs[k]), { passive: true });
         } else el.setAttribute(k, attrs[k]);
     if ((typeof text != 'undefined') && (text.length != 0)) {
         el.appendChild(document.createTextNode(text));
@@ -92,6 +92,15 @@ function getIconService() {
 
 // Rebuilds every device already on the plan from the item data kept in the page.
 function redrawStoredDevices() {
+    // the editor has to redraw them itself, so they can still be moved
+    if (($("#floorplaneditor").length != 0) && (typeof RefreshDevices == 'function')) {
+        // a redraw puts the icons back where they are saved, so leave unsaved moves alone
+        if (!$('#activeplanupdate').hasClass('btnstyle3')) {
+            window.myglobals.LastUpdate = 0;
+            RefreshDevices();
+        }
+        return;
+    }
     var nodes = document.querySelectorAll('[id$="_Data"]');
     for (var i = 0; i < nodes.length; i++) {
         var target = nodes[i].getAttribute('id').replace(/_Data$/, '');
@@ -149,6 +158,31 @@ function makeSVGglyph(attrs, faClass, title) {
     return fo;
 }
 
+// Texts are measured in a plan that is displayed: in a still hidden one every width is 0.
+function getMeasureSVGnode() {
+    var svgs = $(".imageparent > svg");
+    for (var i = 0; i < svgs.length; i++) {
+        if (svgs[i].style.display != 'none') return svgs[i];
+    }
+    return getSVGnode();
+}
+
+// Measuring forces a layout of the whole page, and most redraws show the same text again.
+var svgTextWidths = new Map();
+function measureSVGtext(elText, elSpan) {
+    var key = ['font-size', 'font-weight', 'class', 'style'].map(function (a) { return elText.getAttribute(a); })
+        .concat(elSpan.textContent).join('\u0001');
+    var width = svgTextWidths.get(key);
+    if (width !== undefined) return width;
+    width = elSpan.getComputedTextLength();
+    // not while a web font is still on its way, the width would be that of the fallback font
+    if ((width > 0) && (!document.fonts || (document.fonts.status != 'loading'))) {
+        if (svgTextWidths.size > 5000) svgTextWidths.clear();
+        svgTextWidths.set(key, width);
+    }
+    return width;
+}
+
 function makeSVGmultiline(attrs, text, title, maxX, minY, incY, separator) {
     // no wrap parameters
     if ((typeof maxX == 'undefined') || (typeof minY == 'undefined') || (typeof incY == 'undefined')) {
@@ -160,11 +194,11 @@ function makeSVGmultiline(attrs, text, title, maxX, minY, incY, separator) {
     }
 
     var elText = makeSVGnode('text', attrs, '', title);
-    var svg = getSVGnode();
+    var svg = getMeasureSVGnode();
     svg.appendChild(elText);
     var elSpan = makeSVGnode('tspan', {}, text);
     elText.appendChild(elSpan);
-    if (elSpan.getComputedTextLength() <= maxX) {
+    if (measureSVGtext(elText, elSpan) <= maxX) {
         svg.removeChild(svg.childNodes[svg.childNodes.length - 1]);
         return elText;
     }
@@ -194,7 +228,7 @@ function makeSVGmultiline(attrs, text, title, maxX, minY, incY, separator) {
             len = elSpan.firstChild.data.length;
             elSpan.firstChild.data += phrase[i];
 
-            if (elSpan.getComputedTextLength() > maxX) {
+            if (measureSVGtext(elText, elSpan) > maxX) {
                 elSpan.firstChild.data = elSpan.firstChild.data.slice(0, len).trim();    // Remove added word
                 elSpan = makeSVGnode('tspan', {}, text);
                 elText.appendChild(elSpan);
@@ -212,12 +246,12 @@ function SVGTextLength(attrs, text) {
     var iLength = 0;
     // no text to test
     if ((typeof text != 'undefined') && (text.length > 0)) {
-        var svg = getSVGnode();
+        var svg = getMeasureSVGnode();
         var elText = makeSVGnode('text', attrs, '', '');
         svg.appendChild(elText);
         var elSpan = makeSVGnode('tspan', {}, text);
         elText.appendChild(elSpan);
-        iLength = elSpan.getComputedTextLength();
+        iLength = measureSVGtext(elText, elSpan);
         svg.removeChild(svg.lastChild);
     }
 
@@ -228,10 +262,10 @@ function getMaxSpanWidth(elText) {
     var iLength = 0;
     var iMaxSpan = 0;
 
-    var svg = getSVGnode();
+    var svg = getMeasureSVGnode();
     svg.appendChild(elText);
     for (var i = 0; i < elText.childNodes.length; i++) {
-        iLength = elText.childNodes[i].getComputedTextLength();
+        iLength = measureSVGtext(elText, elText.childNodes[i]);
         iMaxSpan = (iLength > iMaxSpan) ? iLength : iMaxSpan;
     }
     svg.removeChild(svg.lastChild);
@@ -498,6 +532,12 @@ function Slider(event) {
                 ShowNotify($.t('You do not have permission to do that!'), 2500, true);
                 return;
             }
+            if (oSliderHandle.getAttribute("protected") == "true") {
+                // the slider goes back to the real level, it moves again after the server accepts the password
+                Device.popupRedraw($(oSliderHandle).closest('.DeviceDetails').attr('id').replace(/_Detail$/, ''));
+                SwitchSelectorLevel(idx, newLevel + ' %', newLevel, true);
+                return;
+            }
             $.ajax({
                 url: "json.htm?type=command&param=switchlight&idx=" + idx + "&switchcmd=Set%20Level&level=" + newLevel,
                 async: true,
@@ -558,6 +598,7 @@ function Device(item) {
         this.devSceneType = ((item.Type == 'Scene') || (item.Type == 'Group')) ? 1 : 0;
         this.subtype = item.SubType;
         this.showIcon = (typeof item.ShowIcon != 'undefined') ? item.ShowIcon : '1';
+        this.showStatusText = (typeof item.ShowStatusText != 'undefined') ? item.ShowStatusText : '1';
         this.status = (typeof item.Status == 'undefined') ? '' : item.Status;
         this.lastupdate = item.LastUpdate;
         this.protected = item.Protected;
@@ -583,7 +624,7 @@ function Device(item) {
             || (typeof item.Chill != 'undefined');
         this.favorite = item.Favorite;
         this.forecastURL = (typeof item.forecast_url == 'undefined') ? '' : item.forecast_url;
-        this.batteryLevel = (typeof item.BatteryLevel != 'undefined') ? item.BatteryLevel : 0;
+        this.batteryLevel = (typeof item.BatteryLevel != 'undefined') ? item.BatteryLevel : 255;  // scenes and groups have none
         this.haveTimeout = (typeof item.HaveTimeout != 'undefined') ? item.HaveTimeout : false;
         this.haveCamera = ((typeof item.UsedByCamera != 'undefined') && (typeof item.CameraIdx != 'undefined')) ? item.UsedByCamera : false;
         this.cameraIdx = (typeof item.CameraIdx != 'undefined') ? item.CameraIdx : 0;
@@ -592,7 +633,7 @@ function Device(item) {
         this.level = (typeof item.LevelInt != 'undefined') ? parseInt(item.LevelInt) : 0;
         this.levelMax = (typeof item.MaxDimLevel != 'undefined') ? parseInt(item.MaxDimLevel) : 0;
         if (this.level > this.levelMax) this.levelMax = this.level;
-        this.data = (typeof item.Data != 'undefined') ? item.Data : '';
+        this.data = (typeof item.Data != 'undefined') ? formatCounterText(item.Data, item) : '';
         this.hasNewLine = false;
 
         this.smallStatus = this.data;
@@ -688,7 +729,7 @@ function Device(item) {
     this.drawIcon = function (parent) {
         var el;
         //Draw device values if option(s) is turned on
-        if ((this.showStatus == true) && (this.smallStatus.length > 0)) {
+        if ((this.showStatus == true) && (this.showStatusText != '0') && (this.smallStatus.length > 0)) {
             var nbackcolor = "var(--dz-status-normal)";
             if (this.protected == true) {
                 nbackcolor = "var(--dz-status-protected)";
@@ -737,9 +778,11 @@ function Device(item) {
             } else {
                 parent.appendChild(el);
             }
+        } else {
+            $(document.getElementById(this.uniquename + "_Tile")).hide();  // a Text device that was emptied
         }
 
-        if (this.subtype == 'Text' && this.showIcon == '0') {
+        if (this.subtype == 'Text' && this.showIcon == '0' && this.moveable != true) {  // the editor needs the icon to move it
             var existing = document.getElementById(this.uniquename + "_Icon");
             if (existing != undefined) {
                 existing.parentNode.removeChild(existing);
@@ -753,7 +796,8 @@ function Device(item) {
                     onmouseover: (this.moveable == true) ? '' : "Device.popup('" + this.uniquename + "');",
                     onmouseout: (this.moveable == true) ? '' : "Device.popupCancelDelay();",
                     onclick: ((this.moveable == true)||(this.onClick=='')) ? '' : "Device.popupCancelDelay(); " + (this.controlable ? '' : '$("body").trigger("pageexit"); ') + this.onClick,
-                    ontouchstart: (this.moveable == true) ? '' : "Device.ignoreClick=true; Device.popup('" + this.uniquename + "');",
+                    // one finger only: a second one is a zoom, and calling popup() again would show it at once
+                    ontouchstart: (this.moveable == true) ? '' : "if (event.touches.length == 1) { Device.ignoreClick=true; Device.popup('" + this.uniquename + "'); }",
                     ontouchend: (this.moveable == true) ? '' : "Device.popupCancelDelay();",
                     style: (this.moveable == true) ? 'cursor:move;' : 'cursor:hand; -webkit-user-select: none;'
                 }, this.name);
@@ -798,13 +842,10 @@ function Device(item) {
             if (existing != undefined) {
                 el = existing.cloneNode(false);  // shallow clone only
                 sDirection = el.getAttribute('direction');
-                var oTransform = new Transform(el);
-                if (sDirection == 'right') {
-                    oTransform.xOffset = -Device.elementPadding;
-                } else {
-                    oTransform.xOffset = -(this.width - Device.iconSize - Device.elementPadding);
-                }
-                el.setAttribute('transform', oTransform.toString());
+                // A Text device changes size when its content gains or loses line breaks
+                el.setAttribute('width', this.width);
+                el.setAttribute('height', this.height);
+                el.setAttribute('transform', Device.popupTransform(el));
             } else {
                 el = makeSVGnode('g', { 'class': 'DeviceDetails', id: this.uniquename + '_Detail', transform: 'translate(-' + Device.elementPadding + ',-' + Device.elementPadding * 6 + ')', width: this.width, height: this.height, direction: 'right', style: 'display:' + showme + '; -webkit-user-select: none;', onmouseleave: "$('.DeviceDetails').css('display', 'none');", 'pointer-events': 'none' }, '');
             }
@@ -825,6 +866,8 @@ function Device(item) {
             el.appendChild(gImageGroup);
             gImageGroup.appendChild(makeSVGiconnode(this.image, this.imageClass, Device.iconSize, {
                 id: "image", width: Device.iconSize, height: Device.iconSize, opacity: this.image_opacity,
+                // ignoreClick is for the touch that opened the popup; a new one, on this picture, is a real click
+                onpointerdown: "Device.ignoreClick=false;",
                 onclick: (this.onClick.length != 0) ? 'if (Device.ignoreClick!=true) {' + (this.controlable ? '' : '$("body").trigger("pageexit"); ') + this.onClick + '};' : '',
                 onmouseover: (this.onClick.length != 0) ? "cursorhand()" : '',
                 onmouseout: (this.onClick.length != 0) ? "cursordefault()" : '', 'pointer-events': 'all'
@@ -841,7 +884,7 @@ function Device(item) {
                 gStatusGroup.appendChild(makeSVGnode('text', { id: "status", x: 0, y: Device.elementPadding * 2, 'font-weight': 'bold', 'font-size': '90%' }, TranslateStatus(this.status)));
                 gStatusGroup.appendChild(makeSVGnode('rect', { id: "sliderback", 'class': "SliderBack", x: 0, y: Device.elementPadding * 3, width: Device.elementPadding * 35, height: Device.elementPadding * 2, rx: Device.elementPadding, ry: Device.elementPadding, fill: 'url(#SliderImage)', 'stroke-width': '0.5', style: 'stroke:var(--dz-floorplan-slider-border, black)', 'pointer-events': 'all' }, '', $.t('Adjust level')));
                 gStatusGroup.appendChild(makeSVGnode('rect', { id: "slider", 'class': "Slider", x: 0, y: Device.elementPadding * 3, width: (Device.elementPadding * 35) * (this.level / this.levelMax), height: Device.elementPadding * 2, rx: Device.elementPadding, ry: Device.elementPadding, fill: 'url(#SliderGradient)', 'stroke-width': '0.5', style: 'stroke:var(--dz-floorplan-slider-border, black)', 'pointer-events': 'all' }, '', $.t('Adjust level')));
-                gStatusGroup.appendChild(makeSVGnode('circle', { id: "sliderhandle", 'class': "SliderHandle", cx: (Device.elementPadding * 35) * (this.level / this.levelMax), cy: Device.elementPadding * 4, r: Device.elementPadding * 2, level: this.level, maxlevel: this.levelMax, devindex: this.index, style: 'fill:var(--dz-floorplan-slider-handle, #dcdcdc); stroke:var(--dz-floorplan-slider-border, #808080); stroke-width:0.5', 'pointer-events': 'all', onmouseover: "cursorhand()", onmouseout: "cursordefault()" }, '', $.t('Slide to adjust level')));
+                gStatusGroup.appendChild(makeSVGnode('circle', { id: "sliderhandle", 'class': "SliderHandle", cx: (Device.elementPadding * 35) * (this.level / this.levelMax), cy: Device.elementPadding * 4, r: Device.elementPadding * 2, level: this.level, maxlevel: this.levelMax, devindex: this.index, 'protected': this.protected, style: 'fill:var(--dz-floorplan-slider-handle, #dcdcdc); stroke:var(--dz-floorplan-slider-border, #808080); stroke-width:0.5', 'pointer-events': 'all', onmouseover: "cursorhand()", onmouseout: "cursordefault()" }, '', $.t('Slide to adjust level')));
             } else {
                 if (this.hasHTMLContent) {
                     var foWidth = this.width - iOffset - Device.elementPadding * 2;
@@ -945,7 +988,7 @@ function Device(item) {
                     gText.appendChild(makeSVGnode('tspan', { id: "typedetail3", 'font-size': '80%' }, ', ' + this.switchType));
                 }
                 if (window.my_config.userrights == 2) {
-                    el.appendChild(makeSVGglyph({ id: "favorite", x: Device.elementPadding, y: Device.elementPadding * 2, onclick: (this.favorite == 1) ? "Device.MakeFavorite(" + this.index + ",0);" : "Device.MakeFavorite(" + this.index + ",1);", width: '16', height: '16', onmouseover: "cursorhand()", onmouseout: "cursordefault()", 'pointer-events': 'all' }, (this.favorite == 1) ? 'fa-solid fa-star' : 'fa-regular fa-star', $.t('Toggle dashboard display')));
+                    el.appendChild(makeSVGglyph({ id: "favorite", x: Device.elementPadding, y: Device.elementPadding * 2, onclick: "Device.MakeFavorite(" + this.index + "," + ((this.favorite == 1) ? 0 : 1) + ",'" + this.uniquename + "');", width: '16', height: '16', onmouseover: "cursorhand()", onmouseout: "cursordefault()", 'pointer-events': 'all' }, (this.favorite == 1) ? 'fa-solid fa-star' : 'fa-regular fa-star', $.t('Toggle dashboard display')));
                 } else {
                     el.appendChild(makeSVGglyph({ id: "favorite", x: Device.elementPadding, y: Device.elementPadding * 2, width: '16', height: '16' }, (this.favorite == 1) ? 'fa-solid fa-star' : 'fa-regular fa-star', $.t('Favorite')));
                 }
@@ -1285,6 +1328,29 @@ Device.create = function (item) {
             }
     }
 
+    // The class above comes from the icon, but what a click does depends on the switch type (as in dzLightWidget.js)
+    switch (item.SwitchType) {
+        case 'Contact':
+        case 'Door Contact':
+        case 'Motion Sensor':
+        case 'Smoke Detector':
+            // Sensors are read only, but a door contact, or any of them with a custom icon, gets the class of a switch
+            if (dev.controlable == true) {
+                dev.controlable = false;
+                dev.imagetext = "";
+                dev.onClick = dev.LogLink;
+            }
+            break;
+        case 'Doorbell':
+            // It has no status, and the server accepts only On
+            dev.onClick = "SwitchLight(" + dev.index + ",'On'," + dev.protected + ");";
+            break;
+        case 'Door Lock Inverted':
+            // On unlocks this one
+            dev.onClick = "SwitchLight(" + dev.index + ",'" + ((item.Status == 'Unlocked') ? "Off" : "On") + "'," + dev.protected + ");";
+            break;
+    }
+
     dev.resolveIcon();
 
     return dev;
@@ -1309,6 +1375,12 @@ Device.popupCancelDelay = function () {
 Device.popup = function (target) {
     var ignorePopupDelay = (Device.popupDelayDevice != "");
     Device.popupCancelDelay();
+    // Zoomed into a room the device icon is larger than its popup and not fully covered by it, so
+    // the pointer reaches the icon again while its popup is open; reopening would hide it and
+    // restart the delay on every pass
+    if ($(document.getElementById(target + "_Detail")).css('display') == 'inline') {
+        return;
+    }
     $('.DeviceDetails').css('display', 'none');   // hide all popups
     if (Device.expandVar != null) {
         clearInterval(Device.expandVar);
@@ -1324,25 +1396,106 @@ Device.popup = function (target) {
         return;
     }
 
-    // try to check if the popup needs to be flipped, if this can't be done just display it
     var oTarget = document.getElementById(target + "_Detail");
-    var oTemp = oTarget.parentNode;
-    var oTransform = new Transform();
-    while (oTemp.nodeName.toLowerCase() != 'svg') {
-        var oNew = new Transform(oTemp);
-        oTransform.Add(oNew);
-        oTemp = oTemp.parentNode;
-    }
     oTarget.setAttribute('style', 'display:inline; -webkit-user-select: none;');
-
-    var imageWidth = (oTransform.scale == 0) ? Device.xImageSize : Device.xImageSize / oTransform.scale;
-    var requiredWidth = oTransform.xOffset + parseInt(oTarget.getAttribute('width'));
-    var sDir = (imageWidth < requiredWidth) ? 'left' : 'right';
-    if (sDir != oTarget.getAttribute('direction')) {
-        oTarget.setAttribute('direction', sDir);
-    }
     oTarget.setAttribute("expanded", "false");
     Device.popupRedraw(target);
+    Device.popupFit(target);
+}
+// The popup's placement around its device icon. 'direction' picks the side of the icon it opens
+// to; zoomscale, nudgex and nudgey are set by Device.popupFit and kept as attributes so they
+// survive every redraw (the shallow clone in drawDetails copies them).
+// The scale comes first so the offsets scale with it, keeping the popup's own icon on the device.
+Device.popupTransform = function (el) {
+    var fWidth = parseFloat(el.getAttribute('width'));
+    var fX = (el.getAttribute('direction') == 'right') ? -Device.elementPadding : -(fWidth - Device.iconSize - Device.elementPadding);
+    var fY = -(Device.elementPadding * 6);
+    fX += parseFloat(el.getAttribute('nudgex')) || 0;
+    fY += parseFloat(el.getAttribute('nudgey')) || 0;
+    var fZoomScale = parseFloat(el.getAttribute('zoomscale')) || 1;
+    return 'scale(' + fZoomScale + ') translate(' + fX + ',' + fY + ')';
+}
+// Keep a shown popup readable and inside the part of the plan the user can see.
+// Zooming into a room scales the whole plan group, popups included, which on a small screen
+// makes a popup wider than the screen; the popup is scaled back so it keeps its unzoomed size.
+// Placement is then measured on screen, because the popup sits under nested transforms (the
+// room zoom, the icon's own scale) and the plan svg is clipped by both its own box and the
+// browser viewport: plan coordinates cannot tell what is visible once a room is zoomed in.
+// Horizontally the popup opens to the right of its icon or flips to the left of it, which keeps
+// the popup's icon over the device; only what still sticks out is shifted, as it is vertically,
+// where there is no flip.
+Device.popupFit = function (target, bKeepDirection) {
+    var oTarget = document.getElementById(target + "_Detail");
+    if ((oTarget == null) || (typeof oTarget.getScreenCTM != "function") || (oTarget.ownerSVGElement == null)) {
+        return;
+    }
+    var oSvg = oTarget.ownerSVGElement;
+    var oZoomGroup = (typeof oTarget.closest == "function") ? oTarget.closest('[zoomed]') : null;
+    var oZoomMatrix = (oZoomGroup != null) ? oZoomGroup.getScreenCTM() : null;
+    var oSvgMatrix = oSvg.getScreenCTM();
+    var fZoom = ((oZoomMatrix != null) && (oSvgMatrix != null) && (oSvgMatrix.a > 0) && (oZoomMatrix.a > 0)) ? oZoomMatrix.a / oSvgMatrix.a : 1;
+    oTarget.setAttribute('zoomscale', String(1 / fZoom));
+    oTarget.setAttribute('transform', Device.popupTransform(oTarget));
+
+    var oMatrix = oTarget.getScreenCTM();
+    var oRect = oTarget.getBoundingClientRect();
+    var oSvgRect = oSvg.getBoundingClientRect();
+    // While the page is pinch zoomed only the visual viewport is on screen, a smaller and offset part
+    // of the layout viewport that getBoundingClientRect measures against
+    var vv = window.visualViewport;
+    var oScreen = ((typeof vv != 'undefined') && (vv != null))
+        ? { left: vv.offsetLeft, top: vv.offsetTop, right: vv.offsetLeft + vv.width, bottom: vv.offsetTop + vv.height }
+        : { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight };
+    var oView = {
+        left: Math.max(oSvgRect.left, oScreen.left),
+        top: Math.max(oSvgRect.top, oScreen.top),
+        right: Math.min(oSvgRect.right, oScreen.right),
+        bottom: Math.min(oSvgRect.bottom, oScreen.bottom)
+    };
+    if ((oMatrix == null) || (oMatrix.a <= 0) || (oRect.width == 0) || (oView.right <= oView.left) || (oView.bottom <= oView.top)) {
+        return;
+    }
+    var fScale = oMatrix.a;  // screen pixels per popup unit; the plan is never rotated
+    var fNudgeX = parseFloat(oTarget.getAttribute('nudgex')) || 0;
+    var fNudgeY = parseFloat(oTarget.getAttribute('nudgey')) || 0;
+    var fFlip = (parseFloat(oTarget.getAttribute('width')) - Device.iconSize) * fScale;
+
+    // Where the popup would be with no nudge, opened to the right of its icon
+    var fRightLeft = oRect.left - (fNudgeX * fScale) + ((oTarget.getAttribute('direction') == 'right') ? 0 : fFlip);
+    var fTop = oRect.top - (fNudgeY * fScale);
+    var fOverflowRight = Math.max(0, (fRightLeft + oRect.width) - oView.right) + Math.max(0, oView.left - fRightLeft);
+    var fOverflowLeft = Math.max(0, (fRightLeft - fFlip + oRect.width) - oView.right) + Math.max(0, oView.left - (fRightLeft - fFlip));
+    var sDir = ((fOverflowRight > 0) && (fOverflowLeft < fOverflowRight)) ? 'left' : 'right';
+    if (bKeepDirection == true) {
+        sDir = (oTarget.getAttribute('direction') == 'right') ? 'right' : 'left';
+    }
+    var fLeft = (sDir == 'left') ? fRightLeft - fFlip : fRightLeft;
+
+    // Shift by whatever still sticks out; a popup larger than the view keeps its top left visible
+    var fShiftX = Math.max(Math.min(0, oView.right - (fLeft + oRect.width)), oView.left - fLeft);
+    // The floorplan page dots are an html overlay that paints above the svg, keep the popup above them
+    var fViewBottom = oView.bottom;
+    var oBullets = document.getElementById('BulletGroup');
+    if (oBullets != null) {
+        var oBulletRect = oBullets.getBoundingClientRect();
+        if ((oBulletRect.width > 0) && (oBulletRect.top < fViewBottom)
+            && (fLeft + fShiftX < oBulletRect.right) && (fLeft + fShiftX + oRect.width > oBulletRect.left)) {
+            fViewBottom = Math.max(oView.top, oBulletRect.top);
+        }
+    }
+    var fShiftY = Math.max(Math.min(0, fViewBottom - (fTop + oRect.height)), oView.top - fTop);
+
+    var bFlip = (sDir != oTarget.getAttribute('direction'));
+    oTarget.setAttribute('direction', sDir);
+    oTarget.setAttribute('nudgex', String(fShiftX / fScale));
+    oTarget.setAttribute('nudgey', String(fShiftY / fScale));
+    if (bFlip) {
+        // The contents are laid out per side, so the flipped box is only known after the redraw
+        Device.popupRedraw(target);
+        Device.popupFit(target, true);
+    } else {
+        oTarget.setAttribute('transform', Device.popupTransform(oTarget));
+    }
 }
 Device.popupRedraw = function (target) {
     var oData = document.getElementById(target + "_Data");
@@ -1430,22 +1583,31 @@ Device.popupExpansion = function () {
         Device.expandShadow = null;
         Device.expandVar = null;
         Device.popupRedraw(Device.expandTarget);
+        Device.popupFit(Device.expandTarget);
     }
 }
-Device.MakeFavorite = function (id, isfavorite) {
+Device.MakeFavorite = function (id, isfavorite, target) {
     if (window.my_config.userrights != 2) {
         HideNotify();
         ShowNotify($.t('You do not have permission to do that!'), 2500, true);
         return;
     }
     clearInterval($.myglobals.refreshTimer);
+    var isScene = /^(Scene|Group)_/.test(target);
     $.ajax({
-        url: "json.htm?type=command&param=makefavorite&idx=" + id + "&isfavorite=" + isfavorite,
+        url: "json.htm?type=command&param=" + (isScene ? "makescenefavorite" : "makefavorite") + "&idx=" + id + "&isfavorite=" + isfavorite,
         async: false,
         dataType: 'json',
         success: function (data) {
             window.myglobals.LastUpdate = 0;
-            Device.switchFunction();
+            // a new favorite does not change the LastUpdate of the device, so a refresh does not redraw the star
+            var oData = document.getElementById(target + "_Data");
+            if (oData != null) {
+                var item = JSON.parse(oData.getAttribute('item'));
+                item.Favorite = isfavorite;
+                oData.setAttribute('item', JSON.stringify(item));
+                Device.popupRedraw(target);
+            }
         }
     });
 }
@@ -1491,12 +1653,12 @@ function Sensor(item) {
         
         var sensorType = this.type.replace(/\s/g, '');
 
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
 
         this.imagetext = "Show graph";
-        this.NotifyLink = "window.location.href = '#/Devices/" + this.index + "/Notifications'";
+        this.NotifyLink = "dzNavigateHash('#/Devices/" + this.index + "/Notifications')";
 
-        if (this.haveCamera == true) this.WebcamLink = "javascript:ShowCameraLiveStream('" + this.name + "'," + this.cameraIdx + "," + this.cameraAspect + ")";
+        if (this.haveCamera == true) this.WebcamLink = "javascript:ShowCameraLiveStream('" + escape(this.name) + "'," + this.cameraIdx + "," + this.cameraAspect + ")";
         this.showStatus = (Device.showSensorValues == true);
     }
 }
@@ -1530,7 +1692,7 @@ function TemperatureSensor(item) {
         this.parent.constructor(item);
         this.image = "images/temp48.png";
         this.status = $.t('Temp') + ': ' + this.data;
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 TemperatureSensor.inheritsFrom(VariableSensor);
@@ -1544,7 +1706,7 @@ function PercentageSensor(item) {
 		} else {
 			this.image += item.Image + '48_On.png';
 		}
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 PercentageSensor.inheritsFrom(VariableSensor);
@@ -1586,7 +1748,7 @@ function Switch(item) {
         }
         this.iconActive = (bIsOffImage == false);
         this.data = '';
-        this.LogLink = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.showStatus = (Device.showSwitchValues == true);
         this.imagetext = "Activate switch";
         this.controlable = true;
@@ -1613,7 +1775,7 @@ BinarySwitch.inheritsFrom(Switch);
 function Alert(item) {
     if (arguments.length != 0) {
         this.parent.constructor(item);
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.NotifyLink = "";   
         this.data = item.Data.replace(/([^>\r\n]?)(\r\n|\n\r|\r|\n)/g, '$1<br />');
         if (this.data.indexOf("<br />") != -1) {
@@ -1637,7 +1799,7 @@ function Baro(item) {
         // item value driven when it carries a Temp, which is true of every Temp+Hum+Baro
         // sensor, and that would otherwise pin this barometer to its image for good.
         this.valueDrivenIcon = false;
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         if (typeof item.Barometer != 'undefined') {
             this.data = this.smallStatus = item.Barometer + ' hPa';
             if (typeof item.ForecastStr != 'undefined') {
@@ -1674,8 +1836,9 @@ function Blinds(item) {
 		this.image2 = '';
 	}
 
-    if (item.SwitchType.match(/percentage/i)) {
+    if (item.SwitchType.match(/percentage|%/i)) {
         this.haveDimmer = true;
+        if (bHaveStopped) this.width = Device.elementPadding * 60;  // room for the slider next to two pictures
     }
 	if ((item.Status == 'Open') || (item.Status.startsWith('Set Level')) || (item.Status == 'Stopped')) {
 		this.image = 'images/blindsopen48sel.png';
@@ -1723,11 +1886,11 @@ function Counter(item) {
               this.image = "images/"+item.Image+"48_On.png";
             }
         }
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
 
         if (typeof item.CounterToday != 'undefined') {
             this.status = this.data;
-            this.data = item.CounterToday;
+            this.data = formatCounterText(item.CounterToday, item);
         }
         if (typeof item.CounterDeliv != 'undefined') {
             this.data = this.status;
@@ -1775,7 +1938,7 @@ function Contact(item) {
         this.data = '';
         this.NotifyLink = this.onClick = "";
         this.smallStatus = this.status;
-        this.LogLink = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 Contact.inheritsFrom(BinarySensor);
@@ -1789,7 +1952,7 @@ function Current(item) {
             this.status = (item.Usage != this.data) ? item.Usage : '';
         }
         if (typeof item.CounterToday != 'undefined') {
-            this.status += ' ' + $.t("Today") + ': ' + item.CounterToday;
+            this.status += ' ' + $.t("Today") + ': ' + formatCounterText(item.CounterToday, item);
         }
         if (typeof item.CounterDeliv != 'undefined') {
             if (item.CounterDeliv != 0) {
@@ -1801,33 +1964,33 @@ function Current(item) {
         }
         switch (this.type) {
             case "Energy":
-                this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+                this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
                 this.smallStatus = this.data;
                 break;
             case "Usage":
-                this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+                this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
                 break;
             case "General":
                 switch (this.subtype) {
                     case "kWh":
-                        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+                        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
                         this.smallStatus = this.data;
                         break;
                     case "Voltage":
-                        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+                        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
                         this.smallStatus = this.data;
                         break;
                     case "Current":		
-                        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+                        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
                         this.smallStatus = this.data;
                         break;
                     default:
-                        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+                        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
                         break;
                 }
                 break;
             default:
-                this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+                this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
                 break;
         }
     }
@@ -1842,7 +2005,7 @@ function Custom(item) {
         } else {
             this.image = "images/Custom.png";
         }
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.status = this.data;
         this.data = '';
     }
@@ -1874,7 +2037,7 @@ function Door(item) {
         }
         this.data = '';
         this.NotifyLink = "";
-        this.LogLink = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 Door.inheritsFrom(BinarySwitch);
@@ -1888,7 +2051,7 @@ function DoorContact(item) {
         this.iconActive = (this.status != "Closed");
         this.imagetext = "";
         this.NotifyLink = this.onClick = "";
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.data = '';
     }
 }
@@ -1908,7 +2071,7 @@ function DuskSensor(item) {
         this.parent.constructor(item);
         this.image = (item.Status == 'On') ? "images/uvdark.png" : this.image = "images/uvsunny.png";
         this.iconActive = (item.Status == 'On');
-        this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.data = '';
     }
 }
@@ -1918,9 +2081,11 @@ function Group(item) {
     if (arguments.length != 0) {
         this.parent.constructor(item);
         this.image = 'images/Push48_On.png';
-        this.onClick = 'SwitchScene(' + this.index + ", 'On', undefined, " + this.protected + ');';
+        this.onClick = 'SwitchScene(' + this.index + ", 'On', " + this.protected + ');';
         this.image2 = 'images/Push48_Off.png';
-        this.onClick2 = 'SwitchScene(' + this.index + ", 'Off', undefined, " + this.protected + ');';
+        this.onClick2 = 'SwitchScene(' + this.index + ", 'Off', " + this.protected + ');';
+        this.LogLink = "dzNavigateHash('#/Scenes/" + this.index + "/Log')";
+        this.NotifyLink = '';
         // Both halves of the group are always drawn, the opacity marks which one is current,
         // so the icons are the device's on and off state rather than one following the status.
         this.iconActive = true;
@@ -1936,7 +2101,7 @@ Group.inheritsFrom(Switch);
 function Hardware(item) {
     if (arguments.length != 0) {
         this.parent.constructor(item);
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
 
         if (item.CustomImage == 0) {
 			//?
@@ -1954,7 +2119,7 @@ function Humidity(item) {
         // Same as the barometer: one fixed image, not a reading, so it is free to become a
         // glyph even though the sensor it belongs to also reports a temperature.
         this.valueDrivenIcon = false;
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         if (typeof item.Humidity != 'undefined') {
             this.data = this.smallStatus = item.Humidity + '%';
             this.status = $.t('Humidity') + ': ' + item.Humidity + '%';
@@ -1983,7 +2148,7 @@ function MediaPlayer(item) {
         if (item.Status.length == 1) item.Status = 'Off';
         this.parent.constructor(item);
         this.image2 = 'images/remote48.png';
-        this.onClick2 = 'ShowMediaRemote(\'' + this.name + '\',' + this.index + ');';
+        this.onClick2 = "ShowMediaRemote('" + escape(this.name) + "'," + this.index + ",'" + String(item.HardwareType).replace(/[\\'"<>&]/g, '') + "');";
         if (this.status == 'Off') this.image2_opacity = 0.5;
         this.imagetext = "";
         this.data = this.status;
@@ -2000,7 +2165,7 @@ function Motion(item) {
             this.image = (this.status == "On") ? "images/" + item.TypeImg + "48-on.png" : "images/" + item.TypeImg + "48-off.png";
         }
         this.iconActive = (this.status == "On");
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.data = '';
         this.smallStatus = this.status;
     }
@@ -2030,7 +2195,7 @@ Pushoff.inheritsFrom(BinarySwitch);
 function Radiation(item) {
     if (arguments.length != 0) {
         this.parent.constructor(item);
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 Radiation.inheritsFrom(WeatherSensor);
@@ -2062,9 +2227,10 @@ function Scene(item) {
     if (arguments.length != 0) {
         item.Status = 'Off';
         this.parent.constructor(item);
-        this.onClick = 'SwitchScene(' + this.index + ", 'On','" + Device.backFunction + "', " + this.protected + ');';
+        this.onClick = 'SwitchScene(' + this.index + ", 'On', " + this.protected + ');';
         this.data = '';
-        this.LogLink = '';
+        this.LogLink = "dzNavigateHash('#/Scenes/" + this.index + "/Log')";
+        this.NotifyLink = '';
         this.showStatus = Device.showSceneNames;
         this.smallStatus = this.name;
     }
@@ -2075,7 +2241,7 @@ function SecurityPanel(item) {
     if (arguments.length != 0) {
         this.parent.constructor(item);
         this.image = "images/security48.png";
-        this.LogLink = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.imagetext = "Security Panel";
         this.onClick = "window.location.href = 'secpanel/'";
     }
@@ -2098,7 +2264,8 @@ function SetPoint(item) {
 		this.status = '';
         this.imagetext = "Set Value";
         this.controlable = true;
-        this.onClick = 'ShowSetpointPopup(' + event + ', ' + this.index + ', ' + this.protected + ' , "' + this.data + '", false, ' + item.step + ', ' + item.min + ', ' + item.max + ');';
+        // 'event' is part of the text, so the handler receives the click itself
+        this.onClick = 'ShowSetpointPopup(event, ' + this.index + ', ' + this.protected + ' , "' + this.data + '", false, ' + item.step + ', ' + item.min + ', ' + item.max + ');';
     }
 }
 SetPoint.inheritsFrom(TemperatureSensor);
@@ -2118,7 +2285,7 @@ function Smoke(item) {
         this.parent.constructor(item);
         this.image = ((item.Status == "Panic") || (item.Status == "On")) ? "images/smoke48on.png" : this.image = "images/smoke48off.png";
         this.iconActive = ((item.Status == "Panic") || (item.Status == "On"));
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.data = '';
     }
 }
@@ -2134,7 +2301,7 @@ function Sound(item) {
             this.image = "images/Speaker48_" + onoff + ".png";
         }
         this.iconActive = (onoff == "On");
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 Sound.inheritsFrom(UtilitySensor);
@@ -2163,7 +2330,7 @@ function Percentage(item) {
 		} else {
 			this.image += item.Image + '48_On.png';
 		}
-		this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+		this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 Percentage.inheritsFrom(PercentageSensor);
@@ -2173,7 +2340,7 @@ function Text(item) {
         this.parent.constructor(item);
         this.imagetext = "";
         this.NotifyLink = "";
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
         this.hasHTMLContent = /<(?!br[\s/>])[a-zA-Z][^>]*>/i.test(item.Data);
         if (this.hasHTMLContent) {
             this.data = item.Data;
@@ -2198,7 +2365,7 @@ Text.inheritsFrom(Sensor);
 function Visibility(item) {
     if (arguments.length != 0) {
         this.parent.constructor(item);
-        this.LogLink = this.onClick = "window.location.href = '#/Devices/" + this.index + "/Log'";
+        this.LogLink = this.onClick = "dzNavigateHash('#/Devices/" + this.index + "/Log')";
     }
 }
 Visibility.inheritsFrom(WeatherSensor);
@@ -2247,12 +2414,14 @@ function Selector(item) {
         //this.status = '';
 	this.status = this.levelName;
         this.smallStatus = this.status;
+        // Level 0 is the off level, whatever name it was given
+        var isOffLevel = (parseInt(this.levelInt, 10) === 0);
         if (item.CustomImage !== 0) {
-            this.image = (this.levelName === "Off") ? "images/" + item.Image + "48_Off.png" : "images/" + item.Image + "48_On.png";
+            this.image = isOffLevel ? "images/" + item.Image + "48_Off.png" : "images/" + item.Image + "48_On.png";
         } else {
-            this.image = (this.levelName === "Off") ? "images/" + item.TypeImg + "48_Off.png" : "images/" + item.TypeImg + "48_On.png";
+            this.image = isOffLevel ? "images/" + item.TypeImg + "48_Off.png" : "images/" + item.TypeImg + "48_On.png";
         }
-        this.iconActive = (this.levelName !== "Off");
+        this.iconActive = !isOffLevel;
         if ((this.levelName === "Off") || (this.levelOffHidden === true)) {
             this.ignoreClick = true;
             this.onClick = 'DoNothing';
@@ -2289,6 +2458,8 @@ function Selector(item) {
                     .end();
             }
             list$.toggle();
+            // the open list is higher than the popup
+            Device.popupFit(deviceDetails$.attr('id').replace(/_Detail$/, ''), true);
         };
         this.onSelectorEvent = function (evt) {
             var type = evt.type,

@@ -100,6 +100,15 @@ namespace http
 									goto exitfunc;
 								}
 
+								// A public client has no secret to protect the code, so PKCE (S256) is mandatory
+								// for it. Without it a stolen authorization code could simply be redeemed.
+								if (m_users[iClient].ActiveTabs == 1 && (code_challenge.empty() || code_challenge_method.compare("S256") != 0))
+								{
+									_log.Log(LOG_ERROR, "OAuth2 Auth Code: Public application '%s' must use PKCE with code_challenge_method S256!", client_id.c_str());
+									error = "invalid_request";
+									goto exitfunc;
+								}
+
 								std::string Username;
 
 								if(req.method != "POST")
@@ -188,6 +197,7 @@ namespace http
 									m_accesscodes[iUser].ExpTime = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() + (m_iamsettings.code_expire_seconds * 1000);
 									m_accesscodes[iUser].RedirectUri = redirect_uri;
 									m_accesscodes[iUser].Scope = scope;
+									m_accesscodes[iUser].CodeChallenge.clear();	// never inherit a challenge from an earlier, unredeemed code
 									if (!(code_challenge.empty() || code_challenge_method.empty()) && code_challenge_method.compare("S256") == 0 )
 									{
 										m_accesscodes[iUser].CodeChallenge = code_challenge;
@@ -416,7 +426,7 @@ namespace http
 												bPKCE = true;
 											}
 										}
-										if(code_verifier.empty() || bPKCE)
+										if(CodeChallenge.empty() || bPKCE)	// a code issued with a code_challenge needs the matching code_verifier
 										{
 											Json::Value jwtpayload;
 											jwtpayload["auth_time"] = AuthTime;
@@ -489,7 +499,19 @@ namespace http
 								iUser = FindUser(username.c_str());
 								if(iUser != -1)
 								{
-									if (GenerateMD5Hash(password).compare(m_users[iUser].Password) == 0)
+									bool bPasswordOk = (GenerateMD5Hash(password).compare(m_users[iUser].Password) == 0);
+									if (bPasswordOk && !m_users[iUser].Mfatoken.empty())
+									{
+										// The user has 2FA enabled, so the password alone is not enough: a valid TOTP is required
+										std::string sTotpKey;
+										std::string sTOTP = request::findValue(&req, "totp");
+										bPasswordOk = (!sTOTP.empty() && base32_decode(m_users[iUser].Mfatoken, sTotpKey) && VerifySHA1TOTP(sTOTP, sTotpKey));
+										if (!bPasswordOk)
+										{
+											_log.Debug(DEBUG_AUTH, "OAuth2 Access Token: Missing or invalid TOTP for user (%s) for Password grant flow!", username.c_str());
+										}
+									}
+									if (bPasswordOk)
 									{
 										Json::Value jwtpayload;
 										jwtpayload["preferred_username"] = m_users[iUser].Username;

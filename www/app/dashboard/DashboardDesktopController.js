@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Dashboard Desktop Controller
  *
  * Dedicated controller for desktop/tablet dashboard view, optimized for
@@ -181,7 +181,7 @@ define([
 
 				// Handle floorplan redirect
 				if ($scope.config.DashboardType == 3) {
-					$window.location = '/#Floorplans';
+					dzNavigateHash('#Floorplans');
 					$("body").addClass("dashFloorplan");
 					return;
 				}
@@ -340,6 +340,7 @@ define([
 				// Make non-scene widgets draggable (User permission)
 				$element.find(".movable:not([id^=scene_])").draggable({
 					helper: 'clone',
+					distance: 10,
 					opacity: 0.7,
 					zIndex: 1000,
 					revert: 'invalid',
@@ -376,6 +377,7 @@ define([
 				if (permissions.hasPermission("Admin")) {
 					$element.find(".movable[id^=scene_]").draggable({
 						helper: 'clone',
+						distance: 10,
 						opacity: 0.7,
 						zIndex: 1000,
 						revert: 'invalid',
@@ -414,19 +416,21 @@ define([
 				if (typeof nobj == 'undefined') {
 					return;
 				}
-				var width = $element.find("#name").width() - 40;
+				var name = $element.find("#name");
+				var barWidth = name.outerWidth() - 2 * parseFloat(name.css('padding-left'));
+				var width = barWidth - 40;
 				$element.find(".span4 .dimslidernorm").width(width);
 				$element.find(".span3 .dimslidernorm").width(width);
 
-				width = $element.find("#name").width() - 40;
+				width = barWidth - 40;
 				$element.find(".span4 .dimslidersmall").width(width);
 				$element.find(".span3 .dimslidersmall").width(width);
 
-				width = $element.find("#name").width() - 85;
+				width = barWidth - 85;
 				$element.find(".span4 .dimslidersmalldouble").width(width);
 				$element.find(".span3 .dimslidersmalldouble").width(width);
 
-				width = $element.find("#name").width() - 115;
+				width = barWidth - 115;
 				$element.find(".span4 .dimslidersmalltripple").width(width);
 				$element.find(".span3 .dimslidersmalltripple").width(width);
 
@@ -790,10 +794,44 @@ define([
 			// INITIALIZATION
 			// =========================================================================
 
+			// The value floats over the right end of the name bar: keep the name out from under it
+			var fitFrame = 0;
+			var fitObserver = new MutationObserver(scheduleFitNames);
+
+			function scheduleFitNames() {
+				if (!fitFrame) {
+					fitFrame = window.requestAnimationFrame(fitNames);
+				}
+			}
+
+			function fitNames() {
+				fitFrame = 0;
+				var wide = $element.closest('.dz-dash-wide')[0];
+				// set by the theme that makes the dashboard wide; other themes place name and value their own way
+				if (!wide || !window.getComputedStyle(wide).getPropertyValue('--dz-fit-names').trim()) {
+					// the window can have been wider before
+					$element.find('td[id="name"]').css('padding-right', '');
+					return;
+				}
+				var cards = $element.find('td[id="name"]').map(function () {
+					var value = $(this).next('td[id="bigtext"]');
+					// a long value leaves the name at least 60px
+					return { name: this, room: value.length ? Math.min(value.outerWidth(), this.offsetWidth - 60) : 0 };
+				}).get();
+				cards.forEach(function (card) {
+					card.name.style.paddingRight = card.room > 0 ? (card.room + 8) + 'px' : '';
+				});
+			}
+
 			function init() {
+				// The phone view creates its dashboard only after the devices are loaded, there is nothing to fit there
+				if ($element[0]) {
+					fitObserver.observe($element[0], { childList: true, subtree: true, characterData: true });
+				}
 				// Setup window resize handler
 				$(window).on('resize.dashDesktop', function () {
 					$scope.ResizeDimSliders();
+					scheduleFitNames();
 				});
 
 				// Initialize globals
@@ -834,6 +872,8 @@ define([
 			// Cleanup on destroy
 			$scope.$on('$destroy', function () {
 				$(window).off('resize.dashDesktop');
+				fitObserver.disconnect();
+				window.cancelAnimationFrame(fitFrame);
 				document.removeEventListener('keyup', onCaptureSearch, true);
 			document.removeEventListener('change', onCaptureSearch, true);
 

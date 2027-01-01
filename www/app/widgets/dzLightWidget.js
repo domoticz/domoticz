@@ -876,10 +876,19 @@ define(['app'], function (app) {
                             element.find('.dimsmall').width(nameWidth - 140);
                             element.find('.dimsmall3').width(nameWidth - 170);
                         } else {
-                            // Dashboard mode
-                            element.find('.dimslidernorm').width(nameWidth - 40);
-                            element.find('.dimslidersmalldouble').width(nameWidth - 85);
-                            element.find('.dimslidersmalltripple').width(nameWidth - 115);
+                            // Dashboard mode: size each slider to the room left of the tile
+                            // edge using its real margin-left, so it stays inside the tile in
+                            // both the classic and the glyph icon style (glyph forces a wider
+                            // margin-left via !important, which the old fixed offsets ignored).
+                            element.find('.dimslidernorm, .dimslidersmalldouble, .dimslidersmalltripple').each(function () {
+                                var $slider = $(this);
+                                var marginLeft = parseFloat($slider.css('margin-left')) || 0;
+                                // Always set the width (never skip, or a stale larger width
+                                // from a wider layout would keep overflowing after a shrink);
+                                // clamp to a small minimum so it stays usable on narrow tiles.
+                                var width = Math.max(nameWidth - marginLeft - 12, 20);
+                                $slider.width(width);
+                            });
                         }
                     }
                     return nameWidth > 0;

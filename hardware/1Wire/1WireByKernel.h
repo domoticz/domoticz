@@ -1,7 +1,11 @@
 #pragma once
 #include "1WireSystem.h"
+#include <algorithm>
+#include <atomic>
 #include <condition_variable>
+#include <iterator>
 #include <list>
+#include <set>
 
 class C1WireByKernel : public I_1WireSystem, StoppableTask
 {
@@ -17,12 +21,13 @@ public:
    float GetPressure(const _t1WireDevice &device) const override;
    bool GetLightState(const _t1WireDevice &device, int unit) const override;
    unsigned int GetNbChannels(const _t1WireDevice &device) const override;
-   unsigned long GetCounter(const _t1WireDevice &device, int unit) const override;
+   bool GetCounter(const _t1WireDevice &device, int unit, unsigned long& counter) const override;
    int GetVoltage(const _t1WireDevice &device, int unit) const override;
    float GetIlluminance(const _t1WireDevice &device) const override;
    int GetWiper(const _t1WireDevice &device) const override;
    void StartSimultaneousTemperatureRead() override;
    void PrepareDevices() override;
+   bool FindsNewDevices() const override { return true; }
    // END : I_1WireSystem implementation
 
    static bool IsAvailable();
@@ -50,14 +55,21 @@ private:
    class DeviceState
    {
    public:
-	   explicit DeviceState(const _t1WireDevice &device) : m_Device(device) {}
+	   explicit DeviceState(const _t1WireDevice &device) : m_Device(device)
+	   {
+		   // No reading yet: a device found later can be asked for its value before it has been read
+		   if (device.family == dual_channel_addressable_switch || device.family == _8_channel_addressable_switch)
+			   std::fill(std::begin(m_DigitalIo), std::end(m_DigitalIo), false);
+		   else
+			   m_Temperature = -1000.0F;
+	   }
       _t1WireDevice GetDevice() const {return m_Device;}
       union
       {
          float m_Temperature;      // °C
          bool m_DigitalIo[MAX_DIGITAL_IO];
       };
-      int m_Unit;
+      int m_Unit = 0;
    protected:
       _t1WireDevice m_Device;
    };
@@ -72,6 +84,8 @@ private:
    };
    typedef std::map<std::string,DeviceState*> DeviceCollection;
    DeviceCollection m_Devices;
+   std::set<std::string> m_KnownNames; // every name seen in w1_master_slaves since the start
+   std::atomic<bool> m_bPrepared{ false };
 
    // Pending changes queue
    std::list<DeviceState> m_PendingChanges;

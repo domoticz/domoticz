@@ -1,8 +1,8 @@
-<div class="dd-balance">
+<div class="dd-balance" ng-click="ctrl.openHouse()" style="cursor:pointer">
     <div class="dd-balance-stats" ng-if="ctrl.balance">
         <span>
             <i class="fa fa-leaf" ng-style="{'color': 'var(--dz-widget-energy-export)'}"></i>
-            {{'Self-sufficiency' | translate}}: <span>{{ ctrl.balance.selfSufficiency | number:0 }}%</span>
+            {{'Self-sufficiency' | translate}}: <span>{{ ctrl.balance.selfSufficiency === null ? '-' : (ctrl.balance.selfSufficiency | number:0) + '%' }}</span>
         </span>
         <span>{{'House consumption' | translate}}: <span>{{ ctrl.balance.houseToday | number:1 }} kWh</span></span>
         <span>{{'Solar yield' | translate}}: <span>{{ ctrl.balance.solarToday | number:1 }} kWh</span></span>
@@ -15,6 +15,6 @@
     </div>
     <div class="dd-balance-bar-wrap" ng-if="ctrl.showGauge && ctrl.balance">
         <div class="dd-balance-bar-fill"
-             ng-style="{'width': ctrl.balance.selfSufficiency + '%'}"></div>
+             ng-style="{'width': (ctrl.balance.selfSufficiency || 0) + '%'}"></div>
     </div>
 </div>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <set>
 #include <string>
 #include <libwebem/cWebem.h>
 #include <libwebem/request.h>
@@ -35,6 +36,11 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 	~CWebServer() override;
 	bool StartServer(server_settings &settings, const std::string &serverpath, bool bIgnoreUsernamePassword);
 	void StopServer();
+	// Ask every open WebSocket connection to close with this status; returns how
+	// many were asked (connections already closing are not counted).
+	int CloseWebsockets(uint16_t code, const std::string &reason);
+	// Time the close frames get to go out before the server stops.
+	static constexpr int kWebsocketCloseFlushMs = 150;
 	// minRights is enforced by GetJSonPage before the handler runs. URIGHTS_VIEWER means any
 	// authenticated caller (or anyone, with bypassAuthentication); handlers may still check further.
 	void RegisterCommandCode(const char *idname, const webserver_response_function &ResponseFunction, _eUserRights minRights = URIGHTS_VIEWER, bool bypassAuthentication = false);
@@ -85,6 +91,8 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 	void ReloadCustomSwitchIcons();
 
 	void LoadUsers();
+	/// (Re)read users, trusted networks, CORS and basic authentication from the database
+	void ReloadSecuritySettings();
 	void AddUser(unsigned long ID, const std::string &username, const std::string &password, const std::string& mfatoken, const std::string& passkeys, int userrights, int activetabs, const std::string &pemfile = "", uint32_t refreshexpire = 0, const std::string &signingsecret = "", time_t accept_legacy_until = 0);
 	void ClearUserPasswords();
 	bool FindAdminUser();
@@ -117,6 +125,19 @@ class CWebServer : public session_store, public std::enable_shared_from_this<CWe
 			    const std::string &floorID, bool bDisplayHidden, bool bDisplayDisabled, bool bFetchFavorites, time_t LastUpdate, const std::string &username,
 			    const std::string &hardwareid = ""); // OTO
 
+	// Device visibility for callers that only know a username and rights (the MCP server).
+	// Admins see every device. Any other user sees every device when nothing is shared with
+	// them, otherwise only the shared devices. A non-admin with an empty or unknown username
+	// sees nothing. Returns true when every device is visible; otherwise visibleIdxs holds
+	// the visible device idxs (possibly none).
+	bool GetUserVisibleDevices(const std::string &username, _eUserRights rights, std::set<uint64_t> &visibleIdxs);
+	bool IsDeviceVisibleToUser(const std::string &username, _eUserRights rights, uint64_t idx);
+	// The devices chosen in the Energy Dashboard settings: every user may read these, shared or not
+	static std::set<uint64_t> GetEnergyDashboardDeviceIdxs();
+	// CheckIdxAccess for commands that only read a device's history: also allows the Energy Dashboard devices
+	bool CheckIdxReadAccess(WebEmSession &session, const std::string &Idx);
+	static bool ResolveSharedDevicesUser(const std::string &username, unsigned long &userID, bool &bAllVisible);
+
 	// SessionStore interface
 	WebEmStoredSession GetSession(const std::string &sessionId) override;
 	void StoreSession(const WebEmStoredSession & session) override;
@@ -133,6 +154,12 @@ private:
 	bool HandleCommandParam(const std::string &cparam, WebEmSession & session, const request& req, Json::Value &root);
 
 	bool IsIdxForUser(const WebEmSession *pSession, int Idx);
+	// Device share check for handlers that take a device idx: admins pass, every other user
+	// needs the device to be visible to them (Setup > Users > Set Devices). Viewers are
+	// limited to their shared devices instead of being refused. The string form fails
+	// closed for anything but digits. On failure the reply status is set to forbidden.
+	bool CheckIdxAccess(WebEmSession &session, uint64_t Idx);
+	bool CheckIdxAccess(WebEmSession &session, const std::string &Idx);
 
 	//OAuth2/OIDC support functions
 	std::string GenerateOAuth2RefreshToken(const std::string &username, const int refreshexptime);
@@ -348,6 +375,15 @@ private:
 	void Cmd_BleBoxAutoSearchingNodes(WebEmSession & session, const request& req, Json::Value &root);
 	void Cmd_BleBoxUpdateFirmware(WebEmSession & session, const request& req, Json::Value &root);
 
+	void Cmd_ShellyGetNodes(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyAddNode(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyRemoveNode(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyRenameNode(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyClearNodes(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyScan(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyScanStatus(WebEmSession & session, const request& req, Json::Value &root);
+	void Cmd_ShellyScanCancel(WebEmSession & session, const request& req, Json::Value &root);
+
 	void Cmd_GetTimerPlans(WebEmSession & session, const request& req, Json::Value &root);
 	void Cmd_AddTimerPlan(WebEmSession & session, const request& req, Json::Value &root);
 	void Cmd_UpdateTimerPlan(WebEmSession & session, const request& req, Json::Value &root);
@@ -369,6 +405,7 @@ private:
 
 	void Cmd_GetDynamicPriceDevices(WebEmSession& session, const request& req, Json::Value& root);
 	void Cmd_GetEnergyDashboardDevices(WebEmSession& session, const request& req, Json::Value& root);
+	void Cmd_GetEnergyBalance(WebEmSession& session, const request& req, Json::Value& root);
 
 	void Cmd_GetkWhStats(WebEmSession& session, const request& req, Json::Value& root);
 	void Cmd_ResetkWhStats(WebEmSession& session, const request& req, Json::Value& root);
@@ -530,6 +567,9 @@ private:
 
     void Cmd_TellstickApplySettings(WebEmSession &session, const request &req, Json::Value &root);
 	std::shared_ptr<std::thread> m_thread;
+	bool m_bIgnoreUsernamePassword{ false };
+			/// The proxy header family this server was started with, it cannot change while running
+			int m_iProxyHeaderFamily{ 0 };
 
 	struct _tWebCommand
 	{

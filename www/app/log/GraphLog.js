@@ -226,7 +226,11 @@ define(['app', 'lodash', 'RefreshingChart', 'DataLoader', 'ChartLoader'],
                                 valueKeySuffix: '_avg',
                                 colorIndex: 0,
                                 template: {
-                                    name: $.t('Average')
+                                    name: $.t('Average'),
+                                    // The average is calculated, not measured, so it has no natural precision
+                                    tooltip: {
+                                        valueDecimals: 2
+                                    }
                                 }
                             }
                         ]
@@ -296,6 +300,8 @@ define(['app', 'lodash', 'RefreshingChart', 'DataLoader', 'ChartLoader'],
 										}
 										this.categories.forEach(function (c) {
 											self.chart.chart.xAxis[0].categories.push(c); });
+										// The export rebuilds the axis from userOptions, keep the categories there too
+										self.chart.chart.xAxis[0].userOptions.categories = this.categories;
 
 										function categoriesFromGroupingBy(groupingBy) {
 											if (groupingBy === 'year') {

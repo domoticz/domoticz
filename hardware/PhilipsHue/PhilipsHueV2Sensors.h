@@ -88,8 +88,8 @@ struct HueV2LightLevel {
 	std::string id_v1;           // e.g. "/sensors/6"
 	std::string owner_rid;
 	bool enabled = false;
-	int lightlevel = 0;         // raw lux-derived value
-	bool dark = false;
+	int lightlevel = 0;         // raw Hue light_level (a log-scale value, not lux)
+	bool has_lightlevel = false;
 	std::string lightlevel_changed;
 };
 
@@ -106,7 +106,7 @@ struct HueV2GroupedLightLevel {
 	std::string owner_rid;
 	bool enabled = false;
 	int lightlevel = 0;
-	bool dark = false;
+	bool has_lightlevel = false;
 	std::string lightlevel_changed;
 };
 

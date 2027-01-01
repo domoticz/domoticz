@@ -113,7 +113,12 @@ define(function () {
                 } else if (this.Type === 'General' && this.SubType === 'kWh') {
                     return 'kWh';
                 } else if (this.Type === 'General' && this.SubType === 'Managed Counter') {
-                    return 'kWh';
+                    if (this.SwitchTypeVal === 1 || this.SwitchTypeVal === 2) {
+                        return 'm3'; //gas, water
+                    } else if (this.SwitchTypeVal === 3) {
+                        return this.ValueUnits; //custom units
+                    }
+                    return 'kWh'; //energy, energy generated, default
                 } else if (this.Type === 'General' && this.SubType === 'Counter Incremental') {
                     return '';
                 } else if (this.Type === 'P1 Smart Meter' && this.SubType === 'Energy') {
@@ -153,8 +158,8 @@ define(function () {
                     return '%';
                 } else if (this.Type === 'Weight') {
                     return this.SwitchTypeVal === 0 ? 'kg' : 'lbs';
-                } else if (this.Type === 'Current') {
-                    return 'A';
+                } else if (this.Type === 'Current' || this.Type === 'Current/Energy') {
+                    return this.displaytype ? 'W' : 'A';
                 } else if (this.Type === 'Rain') {
                     return 'mm';
                 } else if (this.Direction !== undefined && /Wind/i.test(this.Type)) {

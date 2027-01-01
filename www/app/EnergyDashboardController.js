@@ -1,5 +1,5 @@
-define(['app'], function (app) {
-	app.controller('EnergyDashboardController', ['$scope', '$rootScope', '$location', '$http', '$interval', '$window', '$timeout', 'livesocket', function ($scope, $rootScope, $location, $http, $interval, $window, $timeout, livesocket) {
+define(['app', 'houseBalance.service'], function (app) {
+	app.controller('EnergyDashboardController', ['$scope', '$rootScope', '$location', '$http', '$interval', '$window', '$timeout', 'livesocket', 'dzHouseBalance', function ($scope, $rootScope, $location, $http, $interval, $window, $timeout, livesocket, dzHouseBalance) {
 
 /*
   fTotalHomeUsage (kWh today):
@@ -769,13 +769,17 @@ define(['app'], function (app) {
 				$scope.fTotalHomeUsage -= $scope.fBattEnergyIn;
 			}
 
-			// Self-sufficiency: fraction of house consumption covered by solar + battery discharge
-			$scope.fSelfSufficiency = calcSelfSufficiency(
-				$scope.fDaySolar,
-				$scope.fDayNetDeliv,
-				$scope.idBattEnergyOut != -1 ? $scope.fBattEnergyOut : 0,
-				$scope.fTotalHomeUsage
-			);
+			// Self-sufficiency: share of the house consumption that did not come from the grid. The server value splits
+			// the flows per interval, the daily formula is shown until it arrives or when it is not available.
+			if (typeof $scope.fServerSelfSufficiency == 'undefined') {
+				$scope.fSelfSufficiency = calcSelfSufficiency($scope.fDayNetUsage, $scope.fTotalHomeUsage);
+			}
+			getEnergyBalance($http).then(function (eb) {
+				if (eb) {
+					$scope.fServerSelfSufficiency = eb.SelfSufficiency;
+					$scope.fSelfSufficiency = eb.SelfSufficiency;
+				}
+			});
 
 			// House price: sum of individual device prices (each price is already the total cost for today)
 			$scope.fHousePrice = 0;
@@ -928,6 +932,44 @@ define(['app'], function (app) {
 
 		$("#dashcontent").i18n();
 
+		$scope.openLog = function (idx) {
+			if (idx > 0) {
+				$location.path('/Devices/' + idx + '/Log');
+			}
+		};
+
+		// The house has no device of its own: show today's consumption per source from the server's energy balance
+		$scope.house = { open: false, day: '', isToday: true, canPrev: false, canNext: false, hasData: false, selfSufficiency: null, message: '' };
+		let houseChart;
+
+		$scope.closeHouse = function () {
+			$scope.house.open = false;
+			if (houseChart) {
+				houseChart.destroy();
+				houseChart = undefined;
+			}
+		};
+
+		let houseSetChart = function (c) {
+			if (houseChart) {
+				houseChart.destroy();
+			}
+			houseChart = c || undefined;
+		};
+
+		let houseShow = function (szDay) {
+			dzHouseBalance.show($scope.house, szDay, 'housechart', function () { return $scope.house.open; }, houseSetChart);
+		};
+
+		$scope.openHouse = function () {
+			$scope.house.open = true;
+			houseShow('');
+		};
+
+		$scope.houseStep = function (delta) {
+			houseShow(dzHouseBalance.step($scope.house.day, delta));
+		};
+
 		$scope.init();
 
 		let _resizeHandler = function() {
@@ -937,6 +979,7 @@ define(['app'], function (app) {
 
 		$scope.$on('$destroy', function () {
 			angular.element($window).off('resize', _resizeHandler);
+			$scope.closeHouse();
 			if (typeof $scope.mytimer != 'undefined') {
 				$interval.cancel($scope.mytimer);
 				$scope.mytimer = undefined;

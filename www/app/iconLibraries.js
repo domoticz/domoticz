@@ -25,7 +25,16 @@ define(['app'], function (app) {
 		addedLinks = [];
 	}
 
+	// The stylesheets are only available to a signed-in session. Asking before that
+	// (the login page) only gets a 401 in the access log of every visitor.
+	function isSignedIn() {
+		return !!(window.my_config && (window.my_config.userrights >= 0));
+	}
+
 	function load() {
+		if (!isSignedIn()) {
+			return $.Deferred().resolve().promise();
+		}
 		return $.ajax({
 			url: 'json.htm?type=command&param=getwebassets',
 			dataType: 'json'

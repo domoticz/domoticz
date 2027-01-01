@@ -180,7 +180,7 @@
       <EnableCOMDATFolding>false</EnableCOMDATFolding>
       <OptimizeReferences>false</OptimizeReferences>
       <AdditionalLibraryDirectories>./Windows Libraries/lib;../extern/libwebem/build/Win32/Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>webem.lib;lua.lib;libcurl.lib;minizip.lib;jsoncpp.lib;libcrypto.lib;libssl.lib;Wldap32.lib;zlib.lib;pthreadVC3.lib;sqlite3.lib;mosquitto.lib;Crypt32.lib;Setupapi.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;dnsapi.lib;IPHLPAPI.lib;../msbuild/Windows Libraries/openzwave/OpenZWave.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>webem.lib;lua.lib;libcurl.lib;minizip.lib;jsoncpp.lib;libcrypto.lib;libssl.lib;Wldap32.lib;z.lib;pthreadVC3.lib;sqlite3.lib;mosquitto.lib;boost_thread-vc143-mt-x32-1_92.lib;boost_chrono-vc143-mt-x32-1_92.lib;boost_date_time-vc143-mt-x32-1_92.lib;boost_atomic-vc143-mt-x32-1_92.lib;boost_container-vc143-mt-x32-1_92.lib;Crypt32.lib;Setupapi.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;dnsapi.lib;IPHLPAPI.lib;../msbuild/Windows Libraries/openzwave/OpenZWave.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <IgnoreSpecificDefaultLibraries>MSVCRT</IgnoreSpecificDefaultLibraries>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
@@ -568,6 +568,18 @@
     <ClInclude Include="..\hardware\ASyncTCP.h" />
     <ClInclude Include="..\hardware\ASyncWebsocket.h" />
     <ClInclude Include="..\hardware\Matter.h" />
+    <ClInclude Include="..\hardware\Shelly.h" />
+    <ClInclude Include="..\hardware\ShellyConnection.h" />
+    <ClInclude Include="..\hardware\ShellyCoap.h" />
+    <ClInclude Include="..\hardware\ShellyGen1.h" />
+    <ClInclude Include="..\hardware\ShellyGen1Coiot.h" />
+    <ClInclude Include="..\hardware\ShellyGen2.h" />
+    <ClInclude Include="..\hardware\ShellyGen2Push.h" />
+    <ClInclude Include="..\hardware\ShellyHttp.h" />
+    <ClInclude Include="..\hardware\ShellyIdentify.h" />
+    <ClInclude Include="..\hardware\ShellyMapping.h" />
+    <ClInclude Include="..\hardware\ShellyScan.h" />
+    <ClInclude Include="..\hardware\ShellyTypes.h" />
     <ClInclude Include="..\hardware\AtagOne.h" />
     <ClInclude Include="..\hardware\Buienradar.h" />
     <ClInclude Include="..\hardware\cayenne_lpp\CayenneLPP.h" />
@@ -674,6 +686,7 @@
     <ClInclude Include="..\hardware\OpenWebNetTCP.h" />
     <ClInclude Include="..\hardware\OpenWebNetUSB.h" />
     <ClInclude Include="..\hardware\openwebnet\bt_openwebnet.h" />
+    <ClInclude Include="..\hardware\openwebnet\EnergyTotalizer.h" />
     <ClInclude Include="..\hardware\OTGWBase.h" />
     <ClInclude Include="..\hardware\OTGWSerial.h" />
     <ClInclude Include="..\hardware\OTGWTCP.h" />
@@ -763,6 +776,7 @@
     <ClInclude Include="..\main\HTMLSanitizer.h" />
     <ClInclude Include="..\main\IFTTT.h" />
     <ClInclude Include="..\main\json_helper.h" />
+    <ClInclude Include="..\main\JinjaLite.h" />
     <ClInclude Include="..\main\localtime_r.h" />
     <ClInclude Include="..\hardware\P1MeterBase.h" />
     <ClInclude Include="..\hardware\P1MeterSerial.h" />
@@ -783,6 +797,7 @@
     <ClInclude Include="..\main\unzip_stream.h" />
     <ClInclude Include="..\main\WebServerHandleGraphInternals.h" />
     <ClInclude Include="..\main\WebServerHandleGraphUtils.h" />
+    <ClInclude Include="..\main\EnergyBalance.h" />
     <ClInclude Include="..\main\WebServerHelper.h" />
     <ClInclude Include="..\notifications\NotificationBase.h" />
     <ClInclude Include="..\notifications\NotificationBrowser.h" />
@@ -873,6 +888,17 @@
     <ClCompile Include="..\hardware\ASyncTCP.cpp" />
     <ClCompile Include="..\hardware\ASyncWebsocket.cpp" />
     <ClCompile Include="..\hardware\Matter.cpp" />
+    <ClCompile Include="..\hardware\Shelly.cpp" />
+    <ClCompile Include="..\hardware\ShellyConnection.cpp" />
+    <ClCompile Include="..\hardware\ShellyCoap.cpp" />
+    <ClCompile Include="..\hardware\ShellyGen1.cpp" />
+    <ClCompile Include="..\hardware\ShellyGen1Coiot.cpp" />
+    <ClCompile Include="..\hardware\ShellyGen2.cpp" />
+    <ClCompile Include="..\hardware\ShellyGen2Push.cpp" />
+    <ClCompile Include="..\hardware\ShellyHttp.cpp" />
+    <ClCompile Include="..\hardware\ShellyIdentify.cpp" />
+    <ClCompile Include="..\hardware\ShellyMapping.cpp" />
+    <ClCompile Include="..\hardware\ShellyScan.cpp" />
     <ClCompile Include="..\hardware\AtagOne.cpp" />
     <ClCompile Include="..\hardware\Buienradar.cpp" />
     <ClCompile Include="..\hardware\cayenne_lpp\CayenneLPP_Dec.cpp" />
@@ -1065,6 +1091,7 @@
     <ClCompile Include="..\main\HTMLSanitizer.cpp" />
     <ClCompile Include="..\main\IFTTT.cpp" />
     <ClCompile Include="..\main\json_helper.cpp" />
+    <ClCompile Include="..\main\JinjaLite.cpp" />
     <ClCompile Include="..\main\localtime_r.cpp" />
     <ClCompile Include="..\hardware\P1MeterBase.cpp" />
     <ClCompile Include="..\hardware\P1MeterSerial.cpp" />
@@ -1135,6 +1162,7 @@
     <ClCompile Include="..\main\WebServerHandleGraphHour.cpp" />
     <ClCompile Include="..\main\WebServerHandleGraphMonthYear.cpp" />
     <ClCompile Include="..\main\WebServerHandleGraphUtils.cpp" />
+    <ClCompile Include="..\main\EnergyBalance.cpp" />
     <ClCompile Include="..\main\WebServerHandleGraphWeek.cpp" />
     <ClCompile Include="..\tinyxpath\action_store.cpp" />
     <ClCompile Include="..\tinyxpath\htmlutil.cpp" />

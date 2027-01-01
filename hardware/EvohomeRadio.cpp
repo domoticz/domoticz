@@ -22,6 +22,7 @@
 #include "../main/WebServer.h"
 #include <libwebem/cWebem.h>
 #include <json/json.h>
+#include <algorithm>
 
 extern std::string szUserDataFolder;
 
@@ -144,8 +145,30 @@ bool CEvohomeRadio::StartHardware()
 
 	std::vector<std::vector<std::string> > result;
 	result = m_sql.safe_query("SELECT Name,DeviceID,nValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d)", m_HwdID, (int)pTypeEvohome);
+	if (result.empty())
+	{
+		// The controller as a selector switch: its level is ten times the mode
+		result = m_sql.safe_query("SELECT Name,DeviceID,CAST(sValue AS INTEGER)/10 FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0) AND (Type==%d) AND (SubType==%d)",
+					  m_HwdID, (int)pTypeGeneralSwitch, (int)sSwitchTypeSelector);
+	}
 
-	if (!result.empty())
+	// What is stored is the mode as Domoticz numbers them, and what is kept here is as the controller does
+	auto StoredMode = [](const std::string &sMode) {
+		const int nMode = atoi(sMode.c_str());
+		return (nMode >= 0 && nMode < 6) ? m_dczToEvoControllerMode[nMode] : static_cast<uint8_t>(0);
+	};
+
+	// A controller ID entered on the hardware settings page always takes precedence, so it can override a stale or
+	// wrongly auto-detected controller DeviceID stored from an earlier run (for example when more than one controller
+	// is in RF range). Without this, a stored DeviceID would be used instead and the manual entry would be ignored.
+	if (m_UControllerID)
+	{
+		SetControllerID(m_UControllerID);
+		Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
+		if (!result.empty())
+			m_nControllerMode = StoredMode(result[0][2]);
+	}
+	else if (!result.empty())
 	{
 		std::vector<std::string> sd = result[0];
 		std::stringstream s_strid;
@@ -157,27 +180,11 @@ bool CEvohomeRadio::StartHardware()
 			Log(LOG_STATUS, "Controller ID (0x%x)", GetControllerID());
 		}
 		else
-		{
-			if (m_UControllerID)  // Check whether controller ID has been entered on hardware settings page
-			{
-				SetControllerID(m_UControllerID);
-				Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
-			}
-			else
-				SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
-		}
-		m_nControllerMode = (uint8_t)atoi(sd[2].c_str());
+			SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
+		m_nControllerMode = StoredMode(sd[2]);
 	}
 	else
-	{
-		if (m_UControllerID)
-		{
-			SetControllerID(m_UControllerID);
-			Log(LOG_STATUS, "Controller ID specified (0x%x)", m_UControllerID);
-		}
-		else
-			SetControllerID(0xFFFFFF);  // Dummy valueto allow detection of multiple controllers
-	}
+		SetControllerID(0xFFFFFF);  // Dummy value to allow detection of multiple controllers
 
 	//we'll put our custom relays in this range
 	result = m_sql.safe_query("SELECT  Unit,Name,DeviceID,nValue,sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Type==%d) AND (Unit>=64) AND (Unit<96)", m_HwdID, (int)pTypeEvohomeRelay);
@@ -224,6 +231,9 @@ bool CEvohomeRadio::WriteToHardware(const char* pdata, const unsigned char lengt
 {
 	if (!pdata)
 		return false;
+	_tEVOHOME1 tmode;
+	if (ControllerModeFromSwitch(pdata, length, GetControllerID(), tmode))
+		return WriteToHardware((const char *)&tmode, sizeof(tmode));
 	switch (static_cast<uint8_t>(pdata[1]))
 	{
 	case pTypeEvohome:
@@ -1269,7 +1279,7 @@ bool CEvohomeRadio::DecodeControllerMode(CEvohomeMsg& msg)//2E04
 	CEvohomeDateTime::DecodeDateTime(tsen, msg.payload, 1);
 	tsen.mode = msg.payload[7];//1 is tmp 0 is perm
 	Debug(DEBUG_HARDWARE, "%s: Setting: (%d=%s) (%d=%s) %s", tag, tsen.status, GetControllerModeName(tsen.status), tsen.mode, tsen.mode ? "Temporary" : "Permanent", CEvohomeDateTime::GetStrDate(tsen).c_str());
-	sDecodeRXMessage(this, (const unsigned char *)&tsen, "Controller Mode", -1, nullptr);
+	SendControllerMode(tsen, "Controller Mode");
 
 	if (SetControllerMode((uint8_t)nControllerMode))//if only the until time changed we should be ok as the unit will broadcast a new controller mode when the current mode ends
 		RequestZoneState();//This can conflict with our startup polling but will still succeed ok
@@ -2509,15 +2519,16 @@ void CEvohomeRadio::Idle_Work()
 
 				if (GetControllerID() == 0xFFFFFF)  //Check whether multiple controllers have been detected
 				{
-					uint8_t MultiControllerCount = sizeof(MultiControllerID) - 1;
-					if (MultiControllerCount > 1) // If multiple controllers detected then stop and user required to set controller ID on hardware settings page
+					const auto MultiControllerCount = std::count_if(std::begin(MultiControllerID), std::end(MultiControllerID), [](const unsigned int id) { return id != 0; });
+					if (MultiControllerCount > 1) // If multiple controllers detected the user has to set the controller ID on the hardware settings page
 					{
-						Log(LOG_ERROR, "Evohome serial: multiple controllers detected!  Please set controller ID in hardware settings.");
-						StopHardware();
+						// Do not call StopHardware() here: this runs on the worker thread, which would then try to join itself.
+						// The check repeats every 300s, so the error stays visible until the ID is set.
+						Log(LOG_ERROR, "multiple controllers detected! Please set controller ID in hardware settings.");
 					}
 					else if (MultiControllerCount == 1) // If only 1 controller detected then proceed, otherwise continue searching for controller
 					{
-						Log(LOG_STATUS, "Evohome serial: Multi-controller check passed. Controller ID: 0x%x", MultiControllerID[0]);
+						Log(LOG_STATUS, "Multi-controller check passed. Controller ID: 0x%x", MultiControllerID[0]);
 						SetControllerID(MultiControllerID[0]);
 						startup = false;
 					}

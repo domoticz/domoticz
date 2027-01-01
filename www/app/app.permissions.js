@@ -1,7 +1,7 @@
 define(['angular'], function () {
     var module = angular.module('domoticz.permissions', []);
 
-    module.factory('permissions', function ($rootScope) {
+    module.factory('permissions', function ($rootScope, $location) {
         var permissionList;
         return {
             setPermissions: function (permissions) {
@@ -27,6 +27,19 @@ define(['angular'], function () {
             },
             hasLogin: function (isloggedin) {
                 return (permissionList.isloggedin == isloggedin);
+            },
+            // The Domoticz session is gone: drop the rights and show the login page
+            endSession: function () {
+                if (window.needsSetup) {
+                    $location.path('/SetupWizard');
+                    return;
+                }
+                this.setPermissions({
+                    isloggedin: false,
+                    rights: -1,
+                    user: ''
+                });
+                $location.path('/Login');
             },
             canLogout: function () {
                 return (permissionList.canlogout === true);

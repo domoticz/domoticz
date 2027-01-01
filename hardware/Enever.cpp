@@ -16,6 +16,9 @@
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
 
+// Verified when the user has asked for that in the settings
+static const HTTPClient::CloudHosts s_CloudHosts{ "enever.nl" };
+
 //See https://enever.nl/prijzenfeeds
 //We are able to do 5 requests per day, so we need to cache the results!
 //New Electricity prices are available at 15:00 (but to be safe it is better to get them later... at 16:00)
@@ -137,6 +140,12 @@ Enever::Enever(int ID, const std::string& szToken, const std::string& szProvider
 bool Enever::StartHardware()
 {
 	RequestStart();
+
+	//Price counters created with only the euro sign as unit get the same unit as the actual price sensors
+	m_sql.safe_query("UPDATE DeviceStatus SET Options='%q' WHERE (HardwareID==%d) AND (Type==%d) AND (SubType==%d) AND (Unit==1) AND (Options=='%q')",
+		"ValueQuantity:RXVybyAvIGtXaA==;ValueUnits:RXVybyAvIGtXaA==", m_HwdID, pTypeGeneral, sTypeManagedCounter, "ValueQuantity:RXVybyAvIGtXaA==;ValueUnits:4oKs");
+	m_sql.safe_query("UPDATE DeviceStatus SET Options='%q' WHERE (HardwareID==%d) AND (Type==%d) AND (SubType==%d) AND (Unit==2) AND (Options=='%q')",
+		"ValueQuantity:RXVybyAvIG0z;ValueUnits:RXVybyAvIG0z", m_HwdID, pTypeGeneral, sTypeManagedCounter, "ValueQuantity:RXVybyAvIG0z;ValueUnits:4oKs");
 
 	//Start worker thread
 	m_thread = std::make_shared<std::thread>([this] { Do_Work(); });
@@ -348,7 +357,6 @@ bool Enever::GetPriceElectricity()
 		//Store for later usage
 		std::string szName = "Enever_Electricity_" + std::to_string(m_HwdID);
 		std::string errorMessage;
-		m_sql.AddUserVariableEx(szName, USERVARTYPE_STRING, sResult, true, errorMessage);
 
 		Json::Value result;
 		bool ret = ParseJSon(sResult, result);
@@ -365,6 +373,7 @@ bool Enever::GetPriceElectricity()
 			Log(LOG_ERROR, "Invalid (no) data received (electricity prices, date object not found). Check Token!");
 			return false;
 		}
+		m_sql.AddUserVariableEx(szName, USERVARTYPE_STRING, sResult, true, errorMessage);
 		m_szCurrentElectricityPrices = sResult;
 		return true;
 	}
@@ -440,7 +449,6 @@ bool Enever::GetPriceElectricity_Tomorrow()
 		//Store for later usage
 		std::string szName = "Enever_Electricity_tomorrow_" + std::to_string(m_HwdID);
 		std::string errorMessage;
-		m_sql.AddUserVariableEx(szName, USERVARTYPE_STRING, sResult, true, errorMessage);
 
 		Json::Value result;
 		bool ret = ParseJSon(sResult, result);
@@ -457,6 +465,7 @@ bool Enever::GetPriceElectricity_Tomorrow()
 			Log(LOG_ERROR, "Invalid (no) data received (electricity prices tomorrow, data object not found). Check Token!");
 			return false;
 		}
+		m_sql.AddUserVariableEx(szName, USERVARTYPE_STRING, sResult, true, errorMessage);
 		m_szCurrentElectricityPrices_Tomorrow = sResult;
 		return true;
 	}
@@ -570,7 +579,7 @@ void Enever::parseElectricity(const std::string& szElectricityData, const bool b
 			if (!bDoesMeterExitstInSystem)
 			{
 				//Set right units
-				m_sql.safe_query("UPDATE DeviceStatus SET SwitchType=3, AddjValue2=10000, Options='%q' WHERE (ID==%" PRIu64 ")", "ValueQuantity:RXVybyAvIGtXaA==;ValueUnits:4oKs", idx);
+				m_sql.safe_query("UPDATE DeviceStatus SET SwitchType=3, AddjValue2=10000, Options='%q' WHERE (ID==%" PRIu64 ")", "ValueQuantity:RXVybyAvIGtXaA==;ValueUnits:RXVybyAvIGtXaA==", idx);
 				bDoesMeterExitstInSystem = true;
 			}
 			if (bIsNow)
@@ -674,7 +683,6 @@ bool Enever::GetPriceGas(const bool bForce)
 		//Store for later usage
 		std::string szName = "Enever_Gas_" + std::to_string(m_HwdID);
 		std::string sErrorMessage;
-		m_sql.AddUserVariableEx(szName, USERVARTYPE_STRING, sResult, true, sErrorMessage);
 
 		Json::Value result;
 		bool ret = ParseJSon(sResult, result);
@@ -691,6 +699,7 @@ bool Enever::GetPriceGas(const bool bForce)
 			Log(LOG_ERROR, "Invalid (no) data received (gas prices, date object not found). Check Token!");
 			return false;
 		}
+		m_sql.AddUserVariableEx(szName, USERVARTYPE_STRING, sResult, true, sErrorMessage);
 		m_szCurrentGasPrices = sResult;
 		return true;
 	}
@@ -760,7 +769,7 @@ void Enever::parseGas()
 		if (!bDoesMeterExitstInSystem)
 		{
 			//Set right units
-			m_sql.safe_query("UPDATE DeviceStatus SET SwitchType=3, AddjValue2=10000, Options='%q' WHERE (ID==%" PRIu64 ")", "ValueQuantity:RXVybyAvIG0z;ValueUnits:4oKs", idx);
+			m_sql.safe_query("UPDATE DeviceStatus SET SwitchType=3, AddjValue2=10000, Options='%q' WHERE (ID==%" PRIu64 ")", "ValueQuantity:RXVybyAvIG0z;ValueUnits:RXVybyAvIG0z", idx);
 			bDoesMeterExitstInSystem = true;
 		}
 

@@ -6,9 +6,6 @@ define(['app', 'icons/dzIconService'], function(app) {
      * All dashboardDynamic services, directives, and controllers are registered here.
      */
 
-    // Module-level constant: supported grid columns
-    app.constant('DD_GRID_COLUMNS', 12);
-
     // Module-level constant: list of all widget types (used by Feature 05)
     app.constant('DD_WIDGET_CATALOG', []);  // populated by Feature 05
 
@@ -182,7 +179,12 @@ define(['app', 'icons/dzIconService'], function(app) {
                 var kwhVal  = (d.Usage !== undefined) ? kwhData + ' / ' + roundIfLarge(d.Usage) : kwhData;
                 return { value: kwhVal, secondValue: null, isOn: false, unit: '', unit2: null, typeClass: 'generic' };
             }
-            return { value: roundIfLarge(d.Data || '\u2014'), isOn: false, unit: '', unit2: null, secondValue: null, typeClass: 'generic' };
+            // Counters that report today's value (incremental, RFXMeter): total plus today's figure, as on the device widget
+            if (d.CounterToday !== undefined) {
+                return { value: roundIfLarge(formatCounterText(d.Data, d) || '\u2014'), secondValue: $.t('Today') + ': ' + formatCounterText(d.CounterToday, d),
+                         isOn: false, unit: '', unit2: null, typeClass: 'generic' };
+            }
+            return { value: roundIfLarge(formatCounterText(d.Data, d) || '\u2014'), isOn: false, unit: '', unit2: null, secondValue: null, typeClass: 'generic' };
         }
 
         return { getDirective: getDirective, autoDeviceIcon: autoDeviceIcon, extractDeviceValue: extractDeviceValue };

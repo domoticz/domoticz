@@ -13,6 +13,7 @@
 
 #include "DomoticzHardware.h"
 #include "CounterHelper.h"
+#include <deque>
 #include <map>
 #include <string>
 
@@ -50,7 +51,7 @@ class SolarEdgeAPI : public CDomoticzHardwareBase
 	};
 
 public:
-	SolarEdgeAPI(int ID, const std::string& APIKey, const std::string& Password, const std::string& Extra, int Mode1);
+	SolarEdgeAPI(int ID, const std::string& APIKey, const std::string& Password, const std::string& Extra, int Mode1, int Mode2);
 	~SolarEdgeAPI() override = default;
 	bool WriteToHardware(const char* pdata, unsigned char length) override;
 	std::string m_szSoftwareVersion;
@@ -62,15 +63,29 @@ private:
 	bool GetSite();
 	void GetBatteryFromInventory();
 	void GetInverters();
-	void GetMeterDetails();
-	void GetInverterDetails(const _tInverterSettings* pInverterSettings, int iInverterNumber);
+	void GetInverterTelemetry();
 	int getSunRiseSunSetMinutes(bool bGetSunRise);
 	bool isDaylightWindow();
 	void ResetPowerValues();
 
 	void GetBatteryDetails();
 	void GetOverview();
-	void GetEnergyDetails();
+	void GetSiteEnergyTotals();
+
+	// Monitoring API v2 authentication: either a static Fleet Access API key (X-API-Key),
+	// or, when no Fleet key is configured, OAuth2 Site Access (Authorization: Bearer ...)
+	// for accounts that only have homeowner-level access to their own site.
+	bool ApiUsesOAuth() const;
+	std::string BuildApiAuthHeader() const;
+	bool ApiGet(const std::string& sURL, const std::vector<std::string>& ExtraHeaders, std::string& sResult, std::vector<std::string>& vHeaderData);
+	bool ApiRequestsAllowed();
+	bool ApiEnsureLoggedIn();
+	bool ApiAutoAuthorize();
+	bool ApiExchangeAuthCode();
+	bool ApiRefreshToken();
+	std::string GetApiTokenPrefKey() const;
+	bool LoadApiRefreshToken();
+	void StoreApiRefreshToken();
 
 	// Web portal OAuth2 (PKCE) authentication
 	bool WebEnsureLoggedIn();
@@ -94,10 +109,28 @@ private:
 	std::string m_APIKey;
 	std::vector<_tInverterSettings> m_inverters;
 
+	// Monitoring API v2: OAuth2 Site Access (used only when m_APIKey is empty)
+	std::string m_ApiClientId;
+	std::string m_ApiClientSecret;
+	std::string m_ApiAuthCode; // one-time authorization code (or callback URL), consumed on first use
+	std::string m_ApiAccessToken;
+	std::string m_ApiRefreshToken;
+	time_t m_ApiNextRefreshTs = 0;
+	time_t m_ApiAuthRetryTs = 0; // no new authorization attempt before this time (after a failure)
+	bool m_bApiAuthBlocked = false; // credentials or authorization code rejected; wait for a settings change
+
+	// Monitoring API rate limit
+	time_t m_ApiPauseUntil = 0; // set after HTTP 429 Too Many Requests
+	std::deque<time_t> m_ApiRecentCalls; // request times within the last minute
+
 	double m_totalActivePower;
 	double m_totalEnergy;
 
 	bool m_bPollBattery = true;
+
+	// How often the Monitoring API is polled. The free Monitoring API v2 plan only allows a limited
+	// number of credits per month, so this is configurable: a longer interval uses fewer credits.
+	int m_PollIntervalSec = 15 * 60;
 
 	std::string m_WebUsername;
 	std::string m_WebPassword;

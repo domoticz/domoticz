@@ -221,6 +221,14 @@
                    <device-level-actions-table ng-model="vm.levels"></device-level-actions-table>
                 </td>
              </tr>
+             <tr ng-if="vm.isShowStatusTextAvailable()">
+                <td>
+                   <label for="showstatustext" data-i18n="Status on Floorplan">Status on Floorplan</label>:
+                </td>
+                <td>
+                   <input type="checkbox" id="showstatustext" ng-model="vm.device.ShowStatusText" ng-true-value="'1'" ng-false-value="'0'"><label for="showstatustext"></label>
+                </td>
+             </tr>
              <tr>
                 <td>
                    <label for="devicedescription" data-i18n="Description"></label>:
@@ -250,7 +258,7 @@
                             </tr>
                          </thead>
                          <tbody>
-                            <tr role="row" ng-class="$even ? 'odd' : 'even'" ng-repeat="items in ::vm.device.PlanIDs">
+                            <tr role="row" ng-class="$even ? 'odd' : 'even'" ng-repeat="items in vm.device.PlanIDs track by $index">
                                <td>{{ items }}</td>
                                <td ng-repeat="i in ::vm.planIDsOptions" ng-if="items == i.value">{{ i.label }}</td>
                                <td ng-if="items == 0"><span data-i18n="No roomplan assigned"></span></td>

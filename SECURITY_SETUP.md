@@ -73,7 +73,7 @@ When a Domoticz setup becomes either more complex, gets more users, needs connec
 
 ### IAM server
 
-Domoticz has a build-in _IAM service_ (part of the core server at the moment) that can be used to handle _Identity_ (Authentication) and _Access_ (Authorization) Management. Here we can define Users and their (access)rights for a (single) Domoticz installation.
+Domoticz has a built-in _IAM service_ (part of the core server at the moment) that can be used to handle _Identity_ (Authentication) and _Access_ (Authorization) Management. Here we can define Users and their (access)rights for a (single) Domoticz installation.
 
 But often in larger/complex environments, there usually already is a more centralized _IAM service_, for example a Windows AD (Active Directory) Server or KeyCloak or a Cloud based solution like AWS Incognito or Microsoft's Azure AD.
 
@@ -81,7 +81,7 @@ Also in modern (Hybrid) Cloud environments, a more centralized _IAM service_ is 
 
 Using a centralized _IAM service_, instead of the internal _IAM server_ of each Domoticz installation, makes it much easier the do the on-and offboarding of Users, granting and revoking rights, etc. Also _Single Sign-On_ (SSO) to different applications including one- or more Domoticz installations becomes possible.
 
-And thanks to modern (web)standards like OAuth2, OpenID Connect, etc. different _IAM Services and servers_ become interchangable and interopperable, making the life of sysadmins a little easier.
+And thanks to modern (web)standards like OAuth2, OpenID Connect, etc. different _IAM Services and servers_ become interchangeable and interoperable, making the life of sysadmins a little easier.
 
 Due to the now build in support of those standards, Domoticz can become integrated in such environments.
 
@@ -93,9 +93,9 @@ A first step is to further leverage 'User-Management'. User-Management add's a f
 
 Using the menu 'Setup/Users', additional users can be added to the system.
 
-__NOTE__: It is not a problem to remove the default _admin_ user. But this means that when no other users have been defined, User Management is _turned off_ an now anyone can access Domoticz and gets _admin_ priveleges!
+__NOTE__: It is not a problem to remove the default _admin_ user. But this means that when no other users have been defined, User Management is _turned off_ and now anyone can access Domoticz and gets _admin_ privileges!
 
-__TIP__: Start with creating a new _admin_ User by giving the user _Admin_ priveleges! So you always have a user to fall back upon if something goes wrong.
+__TIP__: Start with creating a new _admin_ User by giving the user _Admin_ privileges! So you always have a user to fall back upon if something goes wrong.
 
 __RESCUE TIP__: In case that access to the UI has been lost because no valid (admin) User credentials are known, it is possible to regain access by stopping the Domoticz services and restart it with the `-nowwwpwd` option. Now the missing passwords can be reset. Make sure Domoticz is restarted once more but now _without_ this option to re-activate User-Management.
 
@@ -124,7 +124,7 @@ When the Users wants to use other _clients_ as well, the _clients_ also need the
 
 The __problem__ is 'how to trust all these _clients_?'. Putting your Domoticz User credentials into a nice app you just installed on your mobile or found as a SaaS service or installed yourself, etc. makes these credentials open to (un)intentional leakage. Once these credentials are leaked, they could be used by any random _client_.
 
-Therefor it is better to tell the 'Domoticz resource server' which _clients_ are allowed to ask for access on behalf of a User when providing User credentials.
+Therefore it is better to tell the 'Domoticz resource server' which _clients_ are allowed to ask for access on behalf of a User when providing User credentials.
 
 Under 'Setup/More Options/Applications' it is possible to add/modify _applications_ that Domoticz may trust to give access to resources on behalf of a user.
 
@@ -136,7 +136,7 @@ To be able to generate and sign secure _tokens_, each client needs to have some 
 
 Such a _secret_ is used to digitally sign the tokendata and is also used to validate if a _token_ is valid.
 
-It is possibe to specify a _secret_ as a passphrase which will be used both for signing and validation. As both the IAM server (for signing) __and__ the Resource server (for validation) need to know this _secret_, it is not considered the most safe option.
+It is possible to specify a _secret_ as a passphrase which will be used both for signing and validation. As both the IAM server (for signing) __and__ the Resource server (for validation) need to know this _secret_, it is not considered the most safe option.
 
 It is better to use a _public/private keypair_ where the private key is used to sign the _token_ (by the IAM server) while the public key is used to validate it (by the Resource server).
 
@@ -226,7 +226,7 @@ There are 3 types of _tokens_
 
 This is the flow that should be used in almost all cases. Preferably using the PKCE extension as it is even more secure.
 
-This flow returns an _access_token_ and an _refresh_token_ but only in the cases where the _authorization_code_ has been given to an registered _client_ application on behalf of an known users. If the _authorization_code_ has been created based on only a registered User, no _refresh_token_ is generated.
+This flow returns an _access_token_ and a _refresh_token_ but only in the cases where the _authorization_code_ has been given to a registered _client_ application on behalf of a known user. If the _authorization_code_ has been created based on only a registered User, no _refresh_token_ is generated.
 
 ### password flow
 
@@ -234,23 +234,23 @@ Using the password flow, one can get an _access_token_ without the need to first
 
 The password flow does NOT return a _refresh_token_, only an _access_token_.
 
-Although this flow is not really regarded as __safe__, as in essense it is as simple as a normal login by providing a username/password, it is offered especially for local automation use-cases. For example for having scripts, etc. being able to communicate with the Domoticz server without the need to send the username/password of a user with each individual request.
+Although this flow is not really regarded as __safe__, as in essence it is as simple as a normal login by providing a username/password, it is offered especially for local automation use-cases. For example for having scripts, etc. being able to communicate with the Domoticz server without the need to send the username/password of a user with each individual request.
 
 Instead it can provide a username/password once to obtain an _access_token_ and than use this _access_token_ till it expires. No need to provide the username/password in the meantime.
 
 Proper scripts,etc. should behave like real _clients_ and use the _authorization_code_ flow instead.
 
-__TO-DO?__ Not implemented yet, but it probably better to limit the _password_ flow only to 'users' (scripts, etc.) that are within in _trusted network_. Otherwise the _password_ flow would also be available for use by 'users' that live outside _trusted networks_ like the Internet.
+__TO-DO?__ Not implemented yet, but it is probably better to limit the _password_ flow only to 'users' (scripts, etc.) that are within a _trusted network_. Otherwise the _password_ flow would also be available for use by 'users' that live outside _trusted networks_ like the Internet.
 
 ### Using _refresh_tokens_
 
 The goal of _refresh_tokens_ is to get a new _access_token_, for example when an _access_token_ has expired, without the need for the User to authenticate again to get a new _authorization_code_ to exchange for a new _access_token_.
 
-Instead by providing a (valid) _refresh_token_, a new _access_token_ and _refresh_token_ are handed out immediatly.
+Instead by providing a (valid) _refresh_token_, a new _access_token_ and _refresh_token_ are handed out immediately.
 
 A _refresh_token_ also has an expiration date/time (24 hours), but that is much longer than the life-time of an _access_token_ (which is 1 hour).
 
-The use-case is for _clients_ that keep communicating with Domoticz for a longer period of time, for example a Dashboard like Dashticz. Without a _refresh_token_, the Dasboard would require the user the re-login every hour. (Or in a _bad_ implementation, store the users credentials and re-use them each time to re-login). 
+The use-case is for _clients_ that keep communicating with Domoticz for a longer period of time, for example a Dashboard like Dashticz. Without a _refresh_token_, the Dashboard would require the user to re-login every hour. (Or in a _bad_ implementation, store the user's credentials and re-use them each time to re-login). 
 
 Now only at start-up, the Dashboard has to ask for the users credentials and provide these to obtain an _authorization_code_. After that the user credentials are never needed again. Unless the Dashboard has stopped working and the latest _refresh_token_ has expired. Then the user has to re-login as a safety measure.
 
@@ -263,7 +263,7 @@ More secure auth_code flow for public clients (alternative to deprecated implici
 
 OpenID Connect adds additional best practices and standards on top of existing standards like OAuth2 and JWT.
 
-At this moment, some OIDC parts are implementend, like support for
+At this moment, some OIDC parts are implemented, like support for
 
 * well-known end-point discovery
 
@@ -292,6 +292,6 @@ https://datatracker.ietf.org/doc/html/rfc7519
 
 ## Future developments and other options
 
-Thanks to the support of open standards like OAuth, JWT, OIDC, etc. it becomes possible to use/integrate Domoticz into environments that use single-signon for example. Also it is possible to use external User Management for example by using an Azure AD, AWS Cognito, API Gateways or Microsoft Active Directy and Federation Services, Okta Identity or Red Hats KeyCloak (or FreeIPA), etc.
+Thanks to the support of open standards like OAuth, JWT, OIDC, etc. it becomes possible to use/integrate Domoticz into environments that use single-signon for example. Also it is possible to use external User Management for example by using an Azure AD, AWS Cognito, API Gateways or Microsoft Active Directory and Federation Services, Okta Identity or Red Hat's KeyCloak (or FreeIPA), etc.
 
 Scenario's where a central IAM system provides the User Management functionalities and hands-out the correct tokens, that than can be used by (local) Domoticz Servers. For example when managing multiple locations and installations of Domoticz.

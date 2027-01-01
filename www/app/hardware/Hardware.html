@@ -878,6 +878,14 @@
                 </tr>
             </table>
         </div>
+        <div id="divownsetpointmethod" style="display:none">
+            <label for="ownsetpointmethod" data-i18n="Setpoint method">Setpoint method</label>:
+            <select id="ownsetpointmethod">
+                <option value="0" data-i18n="Standard (dimension 14)">Standard (dimension 14)</option>
+                <option value="7" data-i18n="KW4691 manual heating (dimension 7)">KW4691 manual heating (dimension 7)</option>
+            </select>
+            <p data-i18n="Applies to all thermostats on this hardware. Dimension 7 supports manual heating on the local bus only.">Applies to all thermostats on this hardware. Dimension 7 supports manual heating on the local bus only.</p>
+        </div>
         <div id="divensynchro">
             <br>
             <table class="display" id="hardwareparamsensynchro" border="0" cellpadding="0" cellspacing="20">
@@ -1101,7 +1109,48 @@
                     <td align="right" style="width:110px"></td>
                     <td>
                         <b>Monitoring API</b><br>
-                        <span>Provides: inverter telemetry, site overview (current power, today/month/year/lifetime energy), energy details (production/consumption/feed-in), battery status and power flow.</span>
+                        <span>Provides: inverter telemetry, site overview (current power, today/month/year/lifetime energy), energy details (production/consumption/feed-in), battery status and power flow.</span><br>
+                        <span>Most home installs should use OAuth2 Client ID/Secret below &#8212; a Fleet API Key only exists for SolarEdge accounts with an installer/fleet profile, which plain homeowner accounts don't have.</span>
+                    </td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"></td>
+                    <td>
+                        <b>OAuth2 Site Access</b><br>
+                        <span>At <a href="https://developer.solaredge.com/" target="_blank" rel="noopener">developer.solaredge.com</a>, create a "Site Access" Application (Scopes: SITE_DATA + DEVICE_DATA, Redirect URI <code>http://localhost</code>) and copy its Client ID and Client Secret below. That's it &#8212; Domoticz signs in and authorizes itself automatically, using the Web Username/Password configured further below.</span>
+                    </td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"><label><span data-i18n="Client ID">Client ID</span>:</label></td>
+                    <td><input type="text" id="oauthclientid" style="width: 280px; padding: .2em;" class="text ui-widget-content ui-corner-all"></td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"><label><span data-i18n="Client Secret">Client Secret</span>:</label></td>
+                    <td><input type="password" id="oauthclientsecret" autocomplete="new-password" style="width: 280px; padding: .2em;" class="text ui-widget-content ui-corner-all"></td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"></td>
+                    <td>
+                        <span>If the account has two-factor authentication enabled, automatic sign-in can't complete it and you'll need to authorize manually instead: fill in the Client ID, click "Open SolarEdge authorization page", sign in and approve. Your browser will then land on an address that may show a connection error &#8212; that's expected, ignore it and copy the full address into "Authorization Code" below.</span><br>
+                        <button type="button" id="oauthauthorizebtn" class="ui-button ui-widget ui-corner-all">Open SolarEdge authorization page</button>
+                    </td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"><label><span data-i18n="Authorization Code">Authorization Code</span>:</label></td>
+                    <td>
+                        <input type="text" id="oauthcode" style="width: 280px; padding: .2em;" class="text ui-widget-content ui-corner-all"><br>
+                        <span>Only needed for the manual fallback above; leave blank otherwise.</span>
+                    </td>
+                </tr>
+                <tr>
+                    <td></td>
+                    <td>&nbsp;</td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"></td>
+                    <td>
+                        <b>Fleet API Key</b> (installer/fleet SolarEdge accounts only)<br>
+                        <span>Leave blank unless your account has an installer/fleet profile, in which case this replaces the OAuth2 fields above.</span>
                     </td>
                 </tr>
                 <tr>
@@ -1123,7 +1172,7 @@
                     <td align="right" style="width:110px"><label><span data-i18n="Site ID">Site ID</span>:</label></td>
                     <td>
                         <input type="text" id="siteid" style="width: 280px; padding: .2em;" class="text ui-widget-content ui-corner-all"><br>
-                        <span>Leave empty to auto-detect from API or web portal.</span>
+                        <span>Leave empty to auto-detect from the API, the OAuth2 authorization above, or the web portal.</span>
                     </td>
                 </tr>
                 <tr>
@@ -1139,6 +1188,13 @@
                     <td>
                         <input type="checkbox" id="polloptimizers" name="polloptimizers"><label for="polloptimizers"></label><br>
                         <span>Additionally polls real-time power, voltage and current per optimizer (1 request per optimizer every 10 minutes, only between sunrise and sunset).</span>
+                    </td>
+                </tr>
+                <tr>
+                    <td align="right" style="vertical-align:top;"><label for="solaredgepollinterval"><span data-i18n="Poll interval (minutes)">Poll interval (minutes)</span>:</label></td>
+                    <td>
+                        <input type="number" id="solaredgepollinterval" min="15" max="360" value="15" style="width: 80px; padding: .2em;" class="text ui-widget-content ui-corner-all"><br>
+                        <span>How often the Monitoring API is polled (default 15, minimum 15). The free SolarEdge plan allows about 2000 API credits per month (roughly 66 per day) and each poll makes several calls, so on the free plan set this higher (for example 60 to 120) to avoid running out of credits.</span>
                     </td>
                 </tr>
             </table>
@@ -1540,6 +1596,7 @@
                             <option value="camera_RWA">Indoor Camera Welcome</option>
                             <option value="doorbell_RWA">Doorbell *</option>
                             <option value="presence_RWA">Presence</option>
+							<option value="cameraextnoc2_RWA">Outdoor Camera ORIGINAL</option>
                             <option value="carbonmonoxidedetector_RW">CO2 Detector</option>
                             <option value="smokedetector_RW">Smoke Detector</option>
                             <option value="homecoach_RW">Home Coach</option>
@@ -1547,19 +1604,19 @@
 							<option value="camerapro_RWA">Indoor Camera Advance</option>
                             <option value="magellan_RW">Magellan</option>
                             <option value="bubendorff_RW">Bubendorff *</option>
-                            <option value="smarther_RW">Smarther *</option>
+                            <option value="smarther_RW">Smarther</option>
                             <option value="mx_RW">MX *</option>
                             <option value="mhs1_RW">My Home Server 1 *</option>
 							<option value="hybrid_RW">Hybrid *</option>
 							<option value="phnx_RWA">PHNX *</option>
-							<option value="bfi_RWA">BFI *</option>
+							<option value="bfi_RWA">BFI BTicino IP*</option>
 							<option value="bdiy_RWA">BDIY *</option>
 							<option value="boreal_RW">Boreal *</option>
 							<option value="cep_RWA">CEP *</option>
-							<option value="clim_RW">CLIM *</option>
+							<option value="clim_RW">CLIM - Smart AC Controller*</option>
 							<option value="c100x_RWA">BTicino Classe 100 *</option>
 							<option value="c300x_RWA">BTicino Classe 300 *</option>
-							<option value="ntg_RW">Netatmo Thermo Hub *</option>
+							<option value="ntg_RW">Netatmo Thermo Hub</option>
                         </select>
                     </td>
                 </tr>
@@ -1597,6 +1654,45 @@
                 <tr>
                     <td align="right" style="width:110px"><label><span data-i18n="Number of winddelen">Number of winddelen</span>:</label></td>
                     <td><input type="text" id="nrofwinddelen" style="width: 50px; padding: .2em;" class="text ui-widget-content ui-corner-all"></td>
+                </tr>
+            </table>
+        </div>
+        <div id="divshelly">
+            <br>
+            <table class="display" id="hardwareparamsshelly" border="0" cellpadding="0" cellspacing="20">
+                <tr>
+                    <td align="right" style="width:110px"><label for="shellypollinterval"><span data-i18n="Poll Interval"></span>:</label></td>
+                    <td><input type="text" id="shellypollinterval" style="width: 80px; padding: .2em;" class="text ui-widget-content ui-corner-all" value="30">&nbsp;(<span data-i18n="Seconds">Seconds</span>)</td>
+                </tr>
+                <tr>
+                    <td></td>
+                    <td>
+                        <span class="text-muted" style="font-size:0.9em;" data-i18n="Leave empty to keep the stored password">Leave empty to keep the stored password</span>
+                        <br>
+                        <input type="checkbox" id="shellyclearpassword"><label for="shellyclearpassword"></label> <label for="shellyclearpassword" style="font-weight:normal;"><span data-i18n="Clear stored password">Clear stored password</span></label>
+                    </td>
+                </tr>
+                <tr>
+                    <td colspan="2"><b data-i18n="Advanced: Gen1 push (CoIoT)">Advanced: Gen1 push (CoIoT)</b></td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"><label for="shellycoiotport"><span data-i18n="CoIoT listen port (0 = off)">CoIoT listen port (0 = off)</span>:</label></td>
+                    <td><input type="text" id="shellycoiotport" style="width: 80px; padding: .2em;" class="text ui-widget-content ui-corner-all" value="0" placeholder="0"></td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"><label for="shellycoiotaddress"><span data-i18n="Domoticz address for device push">Domoticz address for device push</span>:</label></td>
+                    <td><input type="text" id="shellycoiotaddress" style="width: 200px; max-width: 100%; padding: .2em;" class="text ui-widget-content ui-corner-all" autocomplete="off"></td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"><label for="shellycoiotperiod"><span data-i18n="Update period (s)">Update period (s)</span>:</label></td>
+                    <td><input type="text" id="shellycoiotperiod" style="width: 80px; padding: .2em;" class="text ui-widget-content ui-corner-all" value="15"></td>
+                </tr>
+                <tr>
+                    <td align="right" style="width:110px"><label for="shellycoiotpeerport"><span data-i18n="Host-side port (Docker, 0 = same)">Host-side port (Docker, 0 = same)</span>:</label></td>
+                    <td><input type="text" id="shellycoiotpeerport" style="width: 80px; padding: .2em;" class="text ui-widget-content ui-corner-all" value="0"></td>
+                </tr>
+                <tr>
+                    <td colspan="2"><span class="text-muted" style="font-size:0.9em;" data-i18n="Without these settings Gen1 devices are polled over REST. In Docker the UDP port must be mapped. The address must be reachable from the Shelly device.">Without these settings Gen1 devices are polled over REST. In Docker the UDP port must be mapped. The address must be reachable from the Shelly device.</span></td>
                 </tr>
             </table>
         </div>

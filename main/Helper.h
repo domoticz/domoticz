@@ -35,6 +35,7 @@ void stdupper(std::string& inoutstring);
 void stdlower(std::string& inoutstring);
 void stdupper(std::wstring& inoutstring);
 void stdlower(std::wstring& inoutstring);
+void stdlower_utf8(std::string& inoutstring);
 
 std::string utf8_to_string(const std::string& utf8str);
 std::wstring utf8_to_wstring(const std::string& utf8str);

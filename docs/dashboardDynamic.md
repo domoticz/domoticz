@@ -99,6 +99,20 @@ Each widget shows a header bar in edit mode with:
 
 Resize any widget by dragging the bottom-right corner handle.
 
+The grid has 24 columns and rows of 60 pixels. Dashboards made before the 24 column grid (layout version 1, 12 columns) are converted when they are opened, every widget keeps its place and size, and they are stored in the new format the next time the dashboard is saved. A layout that a plugin writes in the old format is converted the same way.
+
+#### Design width (tablets and smaller windows)
+
+Every dashboard remembers the width it was arranged at, its *design width*. The first time you save a dashboard it gets the width of your window at that moment.
+
+- On a **narrower** screen, such as a tablet, the whole dashboard is shown smaller: cards, text and icons shrink together, so a row of five cards stays five cards and no text is cut off. It never goes below 60 %; on an even narrower screen the dashboard keeps 60 % and scrolls sideways. In kiosk mode there is no such limit, so a wall display always shows the whole dashboard.
+- On a **wider** screen nothing changes: the columns get wider and the text keeps its size.
+- In **edit mode** the grid is shown at exactly the design width (with a dashed outline), unscaled. When your window is wider or narrower than the design width, a bar says so and offers **Use … px** to take the current window width. **Change...** (also in the Edit menu as **Design width...**) lets you pick the current window width, another width, or **Off** (no scaling, the grid always fills the window, as before).
+
+The design width is between 600 and 7680 px; a save from a window narrower than 600 px (a phone) does not set it. Dashboards made before this option are not scaled until you save them. Browsers without CSS zoom support (Firefox before version 126) show the dashboard unscaled, as before.
+
+**For widget and plugin authors:** the widget sizes in the registry (`minW`, `maxW`, `defaultW`) stay in 12 column units and are doubled by the grid. A layout written with `version: 2` and `columns: 24` uses 24 column positions and widths; a layout without a version (or `version: 1`) is read as 12 columns, or as the `columns` it states. The optional `designWidth` (px) sets the design width; leave it out to let the first save set it, or use `0` for no scaling.
+
 > **Note:** All interactive elements inside widget content (buttons, links, inputs) are non-clickable in Edit Mode — only the header chrome buttons (configure, duplicate, remove) remain active. This prevents accidental device control while rearranging the layout.
 
 ---
@@ -209,6 +223,7 @@ The exported JSON includes the Domoticz build revision (`domoticzRevision`) so r
 - *File* — select a `.json` file from disk
 - Choose to import as a **new dashboard** or **replace current**
 - If the imported dashboard was created on a newer Domoticz build, a warning is shown (but import still proceeds)
+- An export of a 12 column dashboard is converted to the 24 column grid on import
 
 ---
 
@@ -528,6 +543,25 @@ Live: refreshes every 60 seconds and on WebSocket device updates.
 
 ---
 
+### Energy vs Weather
+**Category:** Energy
+
+Compact stat card showing gas (or airco) usage per degree day over the last 7 complete days, with the change against the 7 days before. Clicking the value opens the Energy vs Weather page.
+
+**Configuration:**
+
+| Field | Description |
+|-------|-------------|
+| Show | Gas per heating degree day, heat pump / airco kWh per heating degree day, or heat pump / airco kWh per cooling degree day |
+| Title | Optional override |
+| Show panel background | Show the widget panel background (default: on) |
+
+The devices come from the Energy Dashboard settings (Setup > Settings > Energy Dashboard): the Outside Temperature Sensor, Gas, and the Heat Pump / Airco kWh meters (pick each one from the "Add..." dropdown, it is then added to the list and can be removed with its delete icon). Heating degree days use the base temperature from Settings > Temperature (default 18 °C), cooling degree days use the cooling base temperature (default 22 °C). Enabling "Weighted Degree Days" multiplies heating degree days by the Dutch monthly factor (November to February 1.1, March and October 1.0, April to September 0.8). Today is left out because it is not complete yet. A value is only shown when the last 7 days together have at least 1 degree day.
+
+Live: loads on start, on manual refresh and when the date changes.
+
+---
+
 ### Water Summary
 **Category:** Energy
 
@@ -624,13 +658,19 @@ Compact bar showing energy self-sufficiency percentage and today's balance stats
 | Show gauge bar | on | Green→red percentage bar |
 | Refresh interval | 60s | Seconds between data refresh |
 
-Self-sufficiency formula:
+Self-sufficiency is the share of today's house consumption that did not come from the grid, the same definition Home Assistant, evcc and SMA (Autarkiegrad) use. It is calculated by the server (`json.htm?type=command&param=getenergybalance`) from the short log of the grid, solar and battery energy devices selected in the Energy Dashboard settings:
+
+- Per short log interval (normally 5 minutes) the house consumption is `p1Import + solar + batDischarge - p1Export - batCharge`.
+- Within an interval solar goes to the house first, then to the battery, then to the grid; the house takes battery energy before grid energy.
+- The server keeps track of how much of the energy in the battery came from the grid. When the battery delivers to the house, that part counts as grid energy.
+
 ```
-batNet           = batCharge - batDischarge
-houseConsumption = p1Import + solar - p1Export - batNet
-selfSufficiency  = (solar + batDischarge) / houseConsumption × 100
+selfSufficiency = (1 - (gridToHouse + gridEnergyFromBattery) / houseConsumption) × 100
 ```
-Result is clamped to 0–100%. Battery discharge counts as local generation — energy stored earlier from solar and discharged later correctly reduces grid dependence.
+
+So solar stored in the battery counts once, when the battery delivers it to the house, and a battery that charges from the grid (for example on a dynamic tariff) does not make the house look self-sufficient. The result is limited to 0–100% and shows `-` while the house consumption of today is still 0.
+
+When the server has no short log for the grid meter, the widget falls back to today's counters: `selfSufficiency = (1 - p1Import / houseConsumption) × 100` with `houseConsumption = p1Import + solar - p1Export - batCharge + batDischarge`. That is exact without a battery, but reads too low for a battery that charges from the grid and delivers back to the grid.
 
 ---
 
@@ -663,6 +703,7 @@ Embeds any single Domoticz device using its native widget (the same widget used 
 | Field | Description |
 |-------|-------------|
 | Device | Any device |
+| Compact | Show only the icon, the name and the value: no status line, last seen, selector buttons or slider. A compact widget can be made as narrow as 2 columns, which gives a nearly square tile of 2 columns by 2 rows. Switching compact off widens a narrow tile to the normal minimum of 4 columns, which can move the widgets below it down. A click on the icon still switches a light, blinds keep their buttons. For a selector or dimmer you want to control from the dashboard, use the normal widget. |
 
 The background is transparent in view mode. Live: instant WebSocket updates.
 
@@ -1177,6 +1218,7 @@ Shows Domoticz version, build number, and hardware count.
 | kWh Summary | 30s interval + instant WebSocket |
 | P1 Electricity | 30s interval + instant WebSocket |
 | Gas Summary | 60s interval + instant WebSocket |
+| Energy vs Weather | Loads on start, refresh and date change |
 | Water Summary | 60s interval + instant WebSocket |
 | Battery Status | 60s interval |
 | Energy Dashboard | 60s interval |

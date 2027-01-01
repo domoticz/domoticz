@@ -54,6 +54,15 @@ namespace http {
 
 		void CWebServerHelper::StopServers()
 		{
+			// Ask the WebSocket clients of all servers to close first, so they share
+			// one flush wait instead of one per server.
+			int closing = 0;
+			for (auto &it : serverCollection)
+			{
+				closing += it->CloseWebsockets(ws_close_code::going_away, "server shutting down");
+			}
+			if (closing > 0)
+				sleep_milliseconds(CWebServer::kWebsocketCloseFlushMs);
 			for (auto &it : serverCollection)
 			{
 				it->StopServer();
@@ -105,6 +114,14 @@ namespace http {
 			}
 		}
 		
+		void CWebServerHelper::ReloadSecuritySettings()
+		{
+			for (auto &it : serverCollection)
+			{
+				it->ReloadSecuritySettings();
+			}
+		}
+
 		void CWebServerHelper::ClearUserPasswords()
 		{
 			for (auto &it : serverCollection)
@@ -184,6 +201,25 @@ namespace http {
 				secureServer_->GetJSonDevices(root, rused, rfilter, order, rowid, planID, floorID, bDisplayHidden, bDisplayDisabled, bFetchFavorites, LastUpdate, username, hardwareid);
 			}
 #endif
+		}
+
+		bool CWebServerHelper::GetUserVisibleDevices(const std::string &username, const _eUserRights rights, std::set<uint64_t> &visibleIdxs)
+		{
+			CWebServer *pServer = GetAnyServer();
+			if (pServer == nullptr)
+			{
+				visibleIdxs.clear();
+				return false;
+			}
+			return pServer->GetUserVisibleDevices(username, rights, visibleIdxs);
+		}
+
+		bool CWebServerHelper::IsDeviceVisibleToUser(const std::string &username, const _eUserRights rights, const uint64_t idx)
+		{
+			CWebServer *pServer = GetAnyServer();
+			if (pServer == nullptr)
+				return false;
+			return pServer->IsDeviceVisibleToUser(username, rights, idx);
 		}
 
 		void CWebServerHelper::ReloadCustomSwitchIcons()

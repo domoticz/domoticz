@@ -118,7 +118,6 @@ define(['app'], function (app) {
 					if (!$scope.serviceRestarting) {
 						$scope.serviceRestarting = true;
 						$scope.showOutput = false;
-						$scope.statusText = $.t("Service is restarting, please wait...");
 						$scope.topText = $.t("Service is restarting, please wait...");
 					}
 				}

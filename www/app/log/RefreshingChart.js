@@ -1,5 +1,11 @@
 define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoomer'], function (_, Base, DomoticzBase, DataLoader, ChartLoader, ChartZoomer) {
 
+    // Server wall-clock minus browser clock, in chart coordinates (server time
+    // strings parsed as if browser-local). Shared by all chart instances and
+    // kept up to date from time_update events, so a chart created later starts
+    // with the right offset even before its own first time_update.
+    let sharedServerTimeOffsetMs = null;
+
     function RefreshingChart(
             baseParams, angularParams, domoticzParams, params,
             dataLoader = new DataLoader(),
@@ -35,6 +41,24 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
         self.autoRefreshIsEnabled = params.autoRefreshIsEnabled;
         self.refreshTimestamp = 0;
 
+        // Chart timestamps are the server's wall-clock parsed as if browser-local
+        // (GetLocalTimestampFromString), so "now" for axis windows must be the
+        // server's wall-clock in those same coordinates. The browser's own clock
+        // is only a fallback until the first time_update tells us the offset;
+        // with a browser in another timezone it is hours off and would clip the
+        // newest data (or show a bogus missing-data band).
+        function serverNow() {
+            return sharedServerTimeOffsetMs !== null
+                ? Date.now() + sharedServerTimeOffsetMs
+                : Date.now();
+        }
+
+        // "Now" in the coordinates of this chart's points: true epoch when the
+        // data carried per-point epochs, the server's wall-clock otherwise.
+        function chartNow() {
+            return self._pointsAreEpoch ? Date.now() : serverNow();
+        }
+
         self.isZoomLeftSticky = false;
         self.isZoomRightSticky = false;
         self.isZoomed = false;
@@ -44,9 +68,20 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
             self.$scope.chartTitleToggling = chartTitleIsToggling();
             initialZoom();
         });
-        self.refreshTimestamp = new Date().getTime();
+        // Slot comparison in the time_update handler is in server time; seeding
+        // it from a browser clock ahead of the server would block auto-refresh
+        // until the browser clock's slot is reached.
+        self.refreshTimestamp = serverNow();
         configureZoomingAndPanning();
         configureSpikeContextMenu();
+
+        // The exported image carries the heading shown above the chart (name plus period);
+        // the heading may contain markup (Compare), the export title must be plain text
+        self.$scope.$watch('chartTitle', function (title) {
+            if (self.chart && typeof title === 'string' && title !== '') {
+                self.chart.options.exporting.chartOptions.title.text = $('<div>').html(title).text().trim();
+            }
+        });
 
         self.$scope.$on('$routeChangeStart', function($event, next, current) {
             if (self.chart) {
@@ -72,6 +107,32 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
 
         function refreshChartDataEveryTimeUpdate() {
             self.$scope.$on('time_update', function (event, update) {
+                if (update.serverTime) {
+                    const parsed = GetLocalTimestampFromString(update.serverTime);
+                    if (isFinite(parsed)) {
+                        sharedServerTimeOffsetMs = parsed - Date.now();
+                        // refreshTimestamp is seeded from the browser clock when
+                        // the offset is not yet known; a browser ahead of the
+                        // server would leave it in a future slot and block
+                        // auto-refresh, so clamp it to the server time.
+                        if (self.refreshTimestamp > parsed) {
+                            self.refreshTimestamp = parsed;
+                        }
+                        // The axis window was rendered with a materially different
+                        // offset: browser clock fallback before the first
+                        // time_update, or the offset itself moved (DST starts or
+                        // ends in one timezone but not the other, or the browser
+                        // changed timezone). Redo the render so the window tracks
+                        // server "now".
+                        const used = self._axisNowOffsetUsed;
+                        if (used !== undefined
+                            && Math.abs(sharedServerTimeOffsetMs - (used !== null ? used : 0)) > 300000) {
+                            self._axisNowOffsetUsed = undefined;
+                            refreshChartData();
+                            self.refreshTimestamp = parsed;
+                        }
+                    }
+                }
                 if (self.autoRefreshIsEnabled()) {
                     const serverTime = GetLocalTimestampFromString(update.serverTime);
                     const secondsIntoCurrentSlot = Math.floor(serverTime % (300 * 1000) / 1000);
@@ -326,7 +387,14 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                             }
                         }
                     },
-                    title: false,
+                    title: { text: null },
+                    exporting: {
+                        chartOptions: {
+                            title: {
+                                text: typeof self.chartName === 'string' ? self.chartName : null
+                            }
+                        }
+                    },
                     series: [],
                     legend: {
                         enabled: true
@@ -352,6 +420,14 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                     self.consoledebug(function () { return '[' + Base.dateToString(new Date()) + '] refreshing ' + self; });
 
                     const stopwatchCycle = stopwatch('cycle');
+                    // Day graphs carry an exact epoch per point ('ts', added for
+                    // the repeated hour at the end of DST) which DataLoader
+                    // prefers over parsing the wall-clock string. Points with it
+                    // are plotted at true epoch, so "now" for the axis window is
+                    // the browser clock; points without it are plotted at the
+                    // server's wall-clock, so "now" is serverNow().
+                    self._pointsAreEpoch = !!(data.result && data.result.length
+                        && typeof data.result[0].ts === 'number');
                     loadDataInChart(data);
                     prepareAxisRange();
                     synchronizeYaxes();
@@ -382,6 +458,7 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                         // Computes the window end (today) and updates the x-axis range before redraw.
                         // self._missingDataWindowEnd is used by zoom/reset buttons to end at today.
                         self._missingDataWindowEnd = null;
+                        self._axisNowOffsetUsed = undefined;
 
                         if (self.range !== 'day' && self.range !== 'month' && self.range !== 'year' && self.range !== 'hour') {
                             return;
@@ -396,7 +473,11 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                             return;
                         }
 
-                        var now = Date.now();
+                        // Remember which offset this render used so a later,
+                        // materially different offset triggers a re-render.
+                        // Epoch-based points never consume the offset.
+                        self._axisNowOffsetUsed = self._pointsAreEpoch ? undefined : sharedServerTimeOffsetMs;
+                        var now = chartNow();
                         var windowEnd, windowStart = null;
 
                         if (self.range === 'hour') {
@@ -406,11 +487,10 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                             windowEnd = now;
                             var shortLogDays = (self.$scope.$root.config.FiveMinuteHistoryDays || 1);
                             windowStart = now - shortLogDays * 86400 * 1000;
-                        } else if (self.range === 'month') {
-                            var d = new Date(); d.setHours(23, 59, 59, 999);
-                            windowEnd = d.getTime();
-                        } else { // year
-                            var d = new Date(); d.setHours(23, 59, 59, 999);
+                        } else { // month, year
+                            // daily points sit on midnight and the chart adds half a day around bars,
+                            // so ending later than today's point shows tomorrow
+                            var d = new Date(now); d.setHours(0, 0, 0, 0);
                             windowEnd = d.getTime();
                         }
 
@@ -430,11 +510,22 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                         var windowEnd = self._missingDataWindowEnd;
                         if (!windowEnd) return;
 
-                        var now = Date.now();
+                        var now = chartNow();
                         var dataMax = xAxis.dataMax;
                         if (!dataMax || !isFinite(dataMax)) return;
 
-                        var today = new Date(); today.setHours(0, 0, 0, 0);
+                        // Browser clock fallback in another timezone than the server:
+                        // data can legitimately extend past the computed window end.
+                        // Widen the window instead of clipping the newest points.
+                        if (dataMax > windowEnd) {
+                            self._missingDataWindowEnd = dataMax;
+                            if (!self.isZoomed) {
+                                xAxis.update({ max: dataMax }, true);
+                            }
+                            return;
+                        }
+
+                        var today = new Date(now); today.setHours(0, 0, 0, 0);
                         var lastDataDay = new Date(dataMax); lastDataDay.setHours(0, 0, 0, 0);
 
                         var hasMissingData = (self.range === 'hour')
@@ -445,10 +536,14 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
 
                         if (!hasMissingData) return;
 
+                        // bars are centred on their day and take half a day on each side, lines do not
+                        const hasBars = xAxis.series.some(function (series) { return series.type === 'column' && series.visible; });
+                        const halfDay = hasBars && (self.range === 'month' || self.range === 'year') ? 12 * 3600 * 1000 : 0;
+
                         xAxis.addPlotBand({
                             id: 'missing-data-indicator',
-                            from: dataMax,
-                            to: windowEnd,
+                            from: dataMax + halfDay,
+                            to: windowEnd + halfDay,
                             color: 'rgba(255, 80, 80, 0.15)',
                             zIndex: 3
                         });
@@ -755,7 +850,9 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
 					cLabel = $.t('Week');
 				else
 					cLabel += $.t('Days');
-                zoom(addDays(right, -days), right, $.t('Last') + ' ' + cLabel);
+                // month and year graphs hold one point a day: both ends of the window are a day shown
+                const daily = self.range === 'month' || self.range === 'year';
+                zoom(addDays(right, daily && days > 1 ? 1 - days : -days), right, $.t('Last') + ' ' + cLabel);
 
                 function addDays(right, days) {
                     const leftDate = new Date(right);
@@ -779,16 +876,18 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                     const leftDate = new Date(right);
                     leftDate.setDate(leftDate.getDate() + 1);
                     leftDate.setMonth(leftDate.getMonth() + months);
-                    leftDate.setDate(leftDate.getDate() - 1);
+                    // with one point a day both ends are a day shown, as in zoomDays
+                    if (self.range !== 'month' && self.range !== 'year')
+                        leftDate.setDate(leftDate.getDate() - 1);
                     return leftDate.getTime();
                 }
             }
 			
 			self.$scope.zoomToday = function() {
 				self.$scope.activeZoom = 'today';
-				var dstart = new Date();
+				var dstart = new Date(chartNow());
 				dstart.setHours(0,0,0,0);
-				var dend = new Date();
+				var dend = new Date(chartNow());
 				dend.setHours(23,59,59,999);
 				zoom(dstart.getTime(), dend.getTime(), $.t('Today'));
 			}

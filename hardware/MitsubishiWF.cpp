@@ -187,23 +187,32 @@ bool MitsubishiWF::WriteToHardware(const char* pdata, const unsigned char length
 
 bool MitsubishiWF::Execute_Command(const std::string& sCommand, std::string& sResult)
 {
-	Json::Value contents;
-	return Execute_Command(sCommand, contents, sResult);
-}
-
-bool MitsubishiWF::Execute_Command(const std::string& sCommand, const Json::Value contents, std::string& sResult)
-{
 	//The WF-RAC module runs a tiny single-threaded webserver; serialize the poll thread and user commands
 	std::lock_guard<std::mutex> lock(m_commandMutex);
+	return Execute_CommandLocked(sCommand, Json::Value(), sResult, false);
+}
+
+// Caller must hold m_commandMutex. Lets the write path keep the lock across the whole V1/V2 attempt so the
+// cached envelope and the MAC are never touched outside the lock.
+bool MitsubishiWF::Execute_CommandLocked(const std::string& sCommand, const Json::Value& contents, std::string& sResult, bool bUseV2)
+{
 #ifdef DEBUG_MitsubishiWF_R
 	sResult = ReadFile(std_format("E:\\MitsubishiWF_%s.json", sCommand.c_str()).c_str());
 #else
+	// Newer firmware (010/142+) only accepts the control command (setAirconStat) in a V2 envelope: apiVer 2.0,
+	// operatorId set to the unit MAC address, plus an opemode field. Status reads keep the V1 envelope.
+	// The MAC comes from getDeviceInfo; on this firmware the airconId is also the unit MAC, so use it as a fallback.
+	const std::string& szMac = !m_mac.empty() ? m_mac : m_airconId;
+	const bool bWriteV2 = bUseV2 && !szMac.empty() && (sCommand == "setAirconStat");
+
 	Json::Value post_data;
-	post_data["apiVer"] = m_api_version;
+	post_data["apiVer"] = bWriteV2 ? "2.0" : m_api_version;
 	post_data["command"] = sCommand;
 	post_data["deviceId"] = m_device_id;
-	post_data["operatorId"] = m_operator_id;
+	post_data["operatorId"] = bWriteV2 ? szMac : m_operator_id;
 	post_data["timestamp"] = (int)time(nullptr);
+	if (bWriteV2)
+		post_data["opemode"] = 0; // V2 control envelope requires this top-level field; 0 is what the vendor app sends
 
 	if (!contents.empty())
 	{
@@ -272,6 +281,39 @@ void MitsubishiWF::GetAircoStatus()
 	HandleAircoStatus(sResult);
 }
 
+bool MitsubishiWF::GetDeviceInfoLocked()
+{
+	// Reads the unit MAC address, which the V2 control envelope uses as the operatorId. Caller holds m_commandMutex.
+	std::string sResult;
+	if (!Execute_CommandLocked("getDeviceInfo", Json::Value(), sResult, false))
+		return false;
+
+	Json::Value root;
+	if ((!ParseJSon(sResult, root)) || (!root.isObject()))
+		return false;
+	if ((!root.isMember("contents")) || (!root["contents"].isObject()))
+		return false;
+	const Json::Value& contents = root["contents"];
+	if ((!contents.isMember("macAddress")) || (!contents["macAddress"].isString()))
+		return false;
+
+	m_mac = contents["macAddress"].asString();
+	return !m_mac.empty();
+}
+
+int MitsubishiWF::AirconResultCode(const std::string& sResult)
+{
+	// The module reports a command's outcome in the top-level "result" field. For setAirconStat 0 means the command
+	// was applied; newer firmware rejects the old V1 envelope with 20 (wrong apiVer) or 2 (missing opemode), a busy
+	// indoor unit declines with 1/11/12, and a getAirconStat read returns 1. Returns a negative value when the
+	// result is absent or the response could not be parsed.
+	Json::Value root;
+	if ((!ParseJSon(sResult, root)) || (!root.isObject()))
+		return -1;
+	const Json::Value& res = root["result"];
+	return res.isInt() ? res.asInt() : -1;
+}
+
 bool MitsubishiWF::HandleAircoStatus(const std::string& sResult)
 {
 	Json::Value root;
@@ -288,7 +330,7 @@ bool MitsubishiWF::HandleAircoStatus(const std::string& sResult)
 	{
 		goto error_exit;
 	}
-	if (root["contents"]["airconStat"].empty())
+	if ((!root["contents"]["airconStat"].isString()) || (root["contents"]["airconStat"].asString().empty()))
 	{
 		goto error_exit;
 	}
@@ -303,6 +345,34 @@ bool MitsubishiWF::HandleAircoStatus(const std::string& sResult)
 		}
 	}
 	sAircoStat = root["contents"]["airconStat"].asString();
+
+	// Firmware version for the hardware table, e.g. "WF-RAC 010/142" (firmType, wireless firmware / MCU firmware).
+	{
+		const Json::Value& info = root["contents"];
+		std::string szType = info["firmType"].isString() ? info["firmType"].asString() : "";
+		std::string szWireless = (info["wireless"].isObject() && info["wireless"]["firmVer"].isString()) ? info["wireless"]["firmVer"].asString() : "";
+		std::string szMcu = (info["mcu"].isObject() && info["mcu"]["firmVer"].isString()) ? info["mcu"]["firmVer"].asString() : "";
+		std::string szVersion = szType;
+		if ((!szWireless.empty()) || (!szMcu.empty()))
+		{
+			if (!szVersion.empty())
+				szVersion += " ";
+			szVersion += (szWireless.empty() ? "?" : szWireless) + "/" + (szMcu.empty() ? "?" : szMcu);
+		}
+		// This value is shown unescaped in the hardware list and comes from a LAN device, so keep only safe characters
+		std::string szSafe;
+		for (char c : szVersion)
+		{
+			if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '/' || c == '.' || c == '-' || c == '_' || c == ' ')
+				szSafe += c;
+		}
+		if ((!szSafe.empty()) && (szSafe != m_szSoftwareVersion))
+		{
+			m_szSoftwareVersion = szSafe;
+			Log(LOG_STATUS, "Firmware: %s", m_szSoftwareVersion.c_str());
+		}
+	}
+
 	//Base64 decode
 	szDecoded = base64_decode(sAircoStat);
 
@@ -866,6 +936,8 @@ void MitsubishiWF::TranslateAirconStat(const std::string& szStat, _tAircoStatus&
 	}
 
 	int8_t content_byte_array[1024];
+	if (szStat.length() > sizeof(content_byte_array))
+		return;
 	memcpy(content_byte_array, szStat.c_str(), szStat.length());
 
 	//Convert to signed integers instead of bytes
@@ -1401,11 +1473,52 @@ bool MitsubishiWF::SendAircoStatus(const _tAircoStatus& aircoStatus)
 		contents["airconStat"] = szStatString;
 
 		std::string sResult;
-		if (!Execute_Command("setAirconStat", contents, sResult))
-			return false;
+		{
+			// Hold the command lock only around the HTTP exchange and the V1<->V2 envelope decision, so the cached
+			// envelope (m_useV2writes) and the MAC (m_mac) are read and written under it. The accepted response is
+			// parsed after the lock is released, so device updates and the poll thread are not blocked meanwhile.
+			std::lock_guard<std::mutex> lock(m_commandMutex);
 
-		//New status received in sResult, parse it
-		return HandleAircoStatus(sResult);
+			const bool bCachedV2 = m_useV2writes;
+
+			// First attempt with the envelope we believe the unit uses.
+			bool bSent = Execute_CommandLocked("setAirconStat", contents, sResult, bCachedV2);
+			if (!bSent)
+				return false; // HTTP/network failure (already retried once), not a format refusal
+
+			int nCode = AirconResultCode(sResult);
+			if (nCode != 0)
+			{
+				// Only a format rejection means we should try the other envelope: 20 = wrong apiVer, 2 = missing
+				// opemode (both = this firmware wants the other format), 10 = the pywfrac format-refusal code. Any
+				// other non-zero result (1/11/12 = the indoor unit is busy or declined) is not a format problem, so
+				// report it and do not switch envelopes.
+				if ((nCode != 2) && (nCode != 10) && (nCode != 20))
+				{
+					Log(LOG_ERROR, "The air conditioner declined the command (result %d), the command was not applied", nCode);
+					return false;
+				}
+
+				// Newer firmware (010/142+) wants V2, older firmware V1. The V2 envelope uses the unit MAC as the
+				// operatorId; fetch it from getDeviceInfo if we do not have it, otherwise the airconId is the MAC.
+				const bool bTryV2 = !bCachedV2;
+				if (bTryV2 && m_mac.empty())
+					GetDeviceInfoLocked();
+
+				if ((!Execute_CommandLocked("setAirconStat", contents, sResult, bTryV2)) || (AirconResultCode(sResult) != 0))
+				{
+					Log(LOG_ERROR, "The air conditioner refused the command in both the V1 and V2 formats, so the command was not applied");
+					return false;
+				}
+
+				Log(LOG_STATUS, "Switched to the %s control command format for this unit", bTryV2 ? "V2 (newer firmware)" : "V1");
+				m_useV2writes = bTryV2; // only remember the envelope the unit actually accepted
+			}
+		}
+
+		//Command accepted (result 0); refresh the device state from the response (best-effort, outside the command lock)
+		HandleAircoStatus(sResult);
+		return true;
 	}
 	catch (const std::exception& e)
 	{

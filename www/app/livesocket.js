@@ -1,6 +1,6 @@
-define(['app.notifications', 'angular-websocket'], function (appNotificationsModule) {
+define(['app.notifications', 'app.permissions', 'angular-websocket'], function (appNotificationsModule, appPermissionsModule) {
 
-	var module = angular.module('domoticz.websocket', ['ngWebsocket', appNotificationsModule.name]);
+	var module = angular.module('domoticz.websocket', ['ngWebsocket', appNotificationsModule.name, appPermissionsModule.name]);
 
 	/*
 		The livesocket service connects a websocket to domoticz in the Init() method.
@@ -16,12 +16,29 @@ define(['app.notifications', 'angular-websocket'], function (appNotificationsMod
 		With this, periodic ajax requests are not neccesary anymore. As the moment there is a device update, the new information gets broadcasted
 		immediately.		
 	*/
-	module.service('livesocket', function ($websocket, $http, $rootScope, $q, $location, notifyBrowser) {
+	module.service('livesocket', function ($websocket, $http, $rootScope, $q, notifyBrowser, permissions) {
+		var RECONNECT_DELAY = 2000;
+		// used when the server is going away (1001), is overloaded (1013) or refused us
+		var RECONNECT_DELAY_LONG = 10000;
+		// a connection that lasted this long was accepted by the server
+		var STABLE_CONNECTION_TIME = 60000;
+		// connection attempts that fail in a row before the session is checked
+		var FAILED_CONNECTS_BEFORE_CHECK = 3;
+
 		var webSocket;
+		var currentSocket = null;
+		var reconnectTimer = null;
+		// set after the server refused the connection; only a new login lifts it
+		var suspended = false;
+		var refusalRetried = false;
+		var failedConnects = 0;
+		var pageHidden = false;
 		var requestsCount = 0;
 		var requestsQueue = [];
 		var pluginListeners = {};
 		var activePluginTopics = {};
+		var wasConnected = false;
+		var lastActTime = 0;	// server time of the last data, to know what was missed
 
 		init();
 
@@ -44,9 +61,10 @@ define(['app.notifications', 'angular-websocket'], function (appNotificationsMod
 			webSocket = $websocket.$new({
 				url: wsURI,
 				protocols: ["domoticz"],
-				lazy: false,
-				reconnect: true,
-				reconnectInterval: 2000,
+				// connect() opens the socket and does the reconnecting: the library
+				// retries after any close and does not pass on the close code
+				lazy: true,
+				reconnect: false,
 				enqueue: true
 			});
 
@@ -61,7 +79,191 @@ define(['app.notifications', 'angular-websocket'], function (appNotificationsMod
 				Object.keys(activePluginTopics).forEach(function (name) {
 					subscribeTo('plugin:' + name);
 				});
+				if (wasConnected) {
+					getMissedUpdates();
+				}
+				wasConnected = true;
 			});
+
+			// A new login lifts a refusal by the server
+			$rootScope.$on('permissionsChanged', function () {
+				if (suspended && permissions.isAuthenticated()) {
+					suspended = false;
+					refusalRetried = false;
+					failedConnects = 0;
+					connect();
+				}
+			});
+
+			// Close on leaving the page so the server frees the connection at once.
+			// pagehide/pageshow instead of unload, to keep the back/forward cache usable.
+			window.addEventListener('pagehide', function () {
+				pageHidden = true;
+				clearReconnectTimer();
+				if (currentSocket) {
+					var socket = currentSocket;
+					currentSocket = null;
+					socket.close(1000);
+				}
+			});
+			window.addEventListener('pageshow', function () {
+				if (pageHidden) {
+					pageHidden = false;
+					if (!suspended) {
+						connect();
+					}
+				}
+			});
+
+			connect();
+		}
+
+		function connect() {
+			clearReconnectTimer();
+			if (pageHidden || (currentSocket && currentSocket.readyState <= WebSocket.OPEN)) {
+				return;
+			}
+			webSocket.$open();
+
+			var socket = webSocket.$$ws;
+			var openedAt = null;
+			currentSocket = socket;
+			socket.addEventListener('open', function () {
+				openedAt = Date.now();
+			});
+			socket.addEventListener('close', function (event) {
+				// ignore sockets we closed or replaced ourselves
+				if (socket !== currentSocket) {
+					return;
+				}
+				currentSocket = null;
+				failedConnects = openedAt === null ? failedConnects + 1 : 0;
+				if (openedAt !== null && Date.now() - openedAt >= STABLE_CONNECTION_TIME) {
+					refusalRetried = false;
+				}
+				handleClose(event.code);
+			});
+		}
+
+		/*
+			The updates sent while the connection was down are lost, and a page asks for its
+			devices only once. So get everything that changed since the last data and pass it
+			on as if the server had just sent it.
+		*/
+		function getMissedUpdates() {
+			// without a time the server would send every device
+			if (!lastActTime) {
+				return;
+			}
+			var since = '&lastupdate=' + (lastActTime - 1);
+			getJson('json.htm?type=command&param=getdevices&filter=all&used=true' + since, function (data) {
+				(data.result || []).forEach(function (device) {
+					// this list has the scenes and groups too, but they have their own event
+					if (device.Type !== 'Scene' && device.Type !== 'Group') {
+						$rootScope.$broadcast('device_update', device);
+					}
+				});
+			});
+			getJson('json.htm?type=command&param=getscenes' + since, function (data) {
+				(data.result || []).forEach(function (scene) {
+					$rootScope.$broadcast('scene_update', scene);
+				});
+			});
+		}
+
+		function handleClose(code) {
+			switch (code) {
+				case 1008: // policy violation
+				case 4401: // session ended
+					suspended = true;
+					$rootScope.$evalAsync(checkSession);
+					break;
+				case 1001: // server going away
+				case 1013: // try again later
+					scheduleReconnect(RECONNECT_DELAY_LONG);
+					break;
+				default:
+					// A session that ended while we were not connected makes the server
+					// refuse the upgrade (HTTP 401), which looks here like any other
+					// failure to connect.
+					if (failedConnects >= FAILED_CONNECTS_BEFORE_CHECK && permissions.isAuthenticated()) {
+						failedConnects = 0;
+						suspended = true;
+						$rootScope.$evalAsync(checkLostSession);
+					} else {
+						scheduleReconnect(RECONNECT_DELAY);
+					}
+			}
+		}
+
+		/*
+			Connecting keeps failing. Only a clear "not logged in" ends the session; a
+			valid one (also without a login, as on a trusted network) or no answer at
+			all (server still down) keeps retrying.
+		*/
+		function checkLostSession() {
+			function retry() {
+				suspended = false;
+				scheduleReconnect(RECONNECT_DELAY);
+			}
+			$http.get('json.htm?type=command&param=getauth', { timeout: RECONNECT_DELAY_LONG }).then(function (response) {
+				if (!suspended) {
+					return;
+				}
+				var data = response.data;
+				if (data && data.status === 'OK' && !data.user) {
+					permissions.endSession();
+				} else {
+					retry();
+				}
+			}, function (response) {
+				// a 401 has already been handled by the HTTP interceptor
+				if (suspended && response.status !== 401) {
+					retry();
+				}
+			});
+		}
+
+		/*
+			The server refused the connection. Ask over HTTP whether the session is gone:
+			if so, show the login page and stay disconnected until the user has logged in.
+			A refusal while the session is still valid (for instance a rejected origin, or
+			a setup without a login) is retried only once, so it can never turn into a loop.
+		*/
+		function checkSession() {
+			$http.get('json.htm?type=command&param=getauth', { timeout: RECONNECT_DELAY_LONG }).then(function (response) {
+				if (!suspended) {
+					return;
+				}
+				var data = response.data;
+				if (!data || data.status !== 'OK' || !data.user) {
+					permissions.endSession();
+				} else if (!refusalRetried) {
+					refusalRetried = true;
+					suspended = false;
+					scheduleReconnect(RECONNECT_DELAY_LONG);
+				} else {
+					console.warn('[livesocket] the server refuses the connection, live updates are off');
+				}
+			}, function (response) {
+				// a 401 has already been handled by the HTTP interceptor
+				if (suspended && response.status !== 401) {
+					suspended = false;
+					scheduleReconnect(RECONNECT_DELAY_LONG);
+				}
+			});
+		}
+
+		function scheduleReconnect(delay) {
+			clearReconnectTimer();
+			reconnectTimer = setTimeout(connect, delay);
+		}
+
+		function clearReconnectTimer() {
+			if (reconnectTimer !== null) {
+				clearTimeout(reconnectTimer);
+				reconnectTimer = null;
+			}
 		}
 
 		function handleMessage(msg) {
@@ -124,11 +326,13 @@ define(['app.notifications', 'angular-websocket'], function (appNotificationsMod
 
 			var requestInfo = requestsQueue[requestIndex];
 			var payload = msg.data ? JSON.parse(msg.data) : msg;
+			lastActTime = payload.ActTime || lastActTime;
 			requestInfo.callback(payload);
 			requestsQueue.splice(requestIndex, 1);
 		}
 
 		function handleTimeUpdate(msg) {
+			lastActTime = msg.ActTime || lastActTime;
 			if (typeof msg.ServerTime !== 'undefined') {
 				$rootScope.$broadcast('time_update', {
 					serverTime: msg.ServerTime,
@@ -309,9 +513,11 @@ define(['app.notifications', 'angular-websocket'], function (appNotificationsMod
 			if (typeof hwid !== 'undefined') {
 				msg.hwid = hwid;
 			}
-			var serialized = JSON.stringify(msg);
-			if (serialized.length > 65536) {
-				console.error('[livesocket] sendPluginCommand: payload too large (' + serialized.length + ' bytes); limit is 65536 bytes. Message not sent.');
+			// The server accepts any message of up to 64 KiB of UTF-8 and may
+			// disconnect for a larger one, so measure the bytes that go on the wire.
+			var size = new TextEncoder().encode(JSON.stringify(msg)).length;
+			if (size > 65536) {
+				console.error('[livesocket] sendPluginCommand: payload too large (' + size + ' bytes); limit is 65536 bytes. Message not sent.');
 				return;
 			}
 			webSocket.$$send(msg);

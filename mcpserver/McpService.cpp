@@ -21,6 +21,7 @@
 #include <iostream>
 #include <cassert>
 #include <functional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "../main/Logger.h"
 #include "../main/Helper.h"
 #include "../main/SQLHelper.h"
+#include "../main/HTMLSanitizer.h"
 #include "../main/json_helper.h"
 #include "../main/WebServer.h"
 #include "../main/WebServerHelper.h"
@@ -39,6 +41,9 @@
 #include "../main/RFXNames.h"
 #include "../hardware/hardwaretypes.h"
 #include "../main/WebServerHandleGraphInternals.h"
+#include "../main/EnergyBalance.h"
+#include "../main/mainworker.h"
+#include "../main/localtime_r.h"
 #include "../mcpserver/McpSseSession.h"
 #include "../mcpserver/McpSessionRegistry.h"
 
@@ -77,6 +82,7 @@ static const std::unordered_map<std::string, http::server::_eUserRights> s_toolM
     { "update_event",           http::server::URIGHTS_ADMIN },
     { "delete_event",           http::server::URIGHTS_ADMIN },
     { "set_security_status",    http::server::URIGHTS_ADMIN },
+    { "get_hardware_status",    http::server::URIGHTS_ADMIN },
 };
 
 extern http::server::CWebServerHelper m_webservers;
@@ -163,6 +169,35 @@ namespace mcp
 		std::string progressToken;
 	};
 	extern thread_local McpProgressCtx tl_progressCtx;
+
+	// Identity of the client whose request is being handled on this thread. Device visibility
+	// in tools, resources and completions is decided from it. The default (no request) has no
+	// username and no rights, so every device check fails closed.
+	struct McpCallerCtx
+	{
+		std::string username;
+		http::server::_eUserRights rights = http::server::URIGHTS_NONE;
+	};
+	extern thread_local McpCallerCtx tl_callerCtx;
+
+	// Sets the caller identity for the lifetime of one MCP request and clears it afterwards.
+	class McpCallerScope
+	{
+	public:
+		explicit McpCallerScope(const http::server::WebEmSession &session)
+		{
+			tl_callerCtx.username = session.username;
+			tl_callerCtx.rights = session.rights;
+		}
+		~McpCallerScope()
+		{
+			tl_callerCtx = McpCallerCtx();
+		}
+		McpCallerScope(const McpCallerScope &) = delete;
+		McpCallerScope &operator=(const McpCallerScope &) = delete;
+	};
+
+	bool McpIsDeviceVisible(uint64_t idx);
 }
 
 namespace http
@@ -212,6 +247,8 @@ namespace http
 				reply::add_header(&rep, "Access-Control-Allow-Origin", "*");
 				return;
 			}
+			// Every tool, resource read and completion below runs with this caller's device sharing
+			mcp::McpCallerScope callerScope(session);
 			if (req.method == "GET")
 			{
 				HandleMcpGet(session, req, rep);
@@ -664,7 +701,10 @@ namespace http
 				else
 				{
 					std::string uri = jsonRequest["params"]["uri"].asString();
-					if (!McpIsValidSubscriptionUri(uri))
+					// A device the caller may not see is reported like a nonexistent one
+					const bool bHiddenDevice = McpIsValidSubscriptionUri(uri) && (uri.compare(0, 19, "domoticz://devices/") == 0)
+								   && !mcp::McpIsDeviceVisible(std::strtoull(uri.c_str() + 19, nullptr, 10));
+					if (!McpIsValidSubscriptionUri(uri) || bHiddenDevice)
 					{
 						jsonRPCRep["error"]["code"] = mcp::MCP_RESOURCE_NOT_FOUND;
 						jsonRPCRep["error"]["message"] = "Unknown resource URI: " + uri;
@@ -804,6 +844,97 @@ namespace mcp		// Model Context Protocol
 	static const int kVarTypeCount = 5;
 
 	thread_local McpProgressCtx tl_progressCtx;
+	thread_local McpCallerCtx tl_callerCtx;
+
+	// Device idxs the current caller may see. bAll is true when nothing is restricted.
+	struct McpDeviceVisibility
+	{
+		bool bAll = false;
+		std::set<uint64_t> idxs;
+		bool Contains(uint64_t idx) const
+		{
+			return bAll || (idxs.find(idx) != idxs.end());
+		}
+		bool Contains(const std::string &sIdx) const
+		{
+			if (bAll)
+				return true;
+			char *pEnd = nullptr;
+			uint64_t idx = std::strtoull(sIdx.c_str(), &pEnd, 10);
+			if (sIdx.empty() || (pEnd == nullptr) || (*pEnd != '\0'))
+				return false;
+			return Contains(idx);
+		}
+	};
+
+	static McpDeviceVisibility McpGetDeviceVisibility()
+	{
+		McpDeviceVisibility vis;
+		vis.bAll = m_webservers.GetUserVisibleDevices(tl_callerCtx.username, tl_callerCtx.rights, vis.idxs);
+		return vis;
+	}
+
+	bool McpIsDeviceVisible(const uint64_t idx)
+	{
+		return m_webservers.IsDeviceVisibleToUser(tl_callerCtx.username, tl_callerCtx.rights, idx);
+	}
+
+	static bool McpIsDeviceVisible(const std::string &sIdx)
+	{
+		char *pEnd = nullptr;
+		uint64_t idx = std::strtoull(sIdx.c_str(), &pEnd, 10);
+		if (sIdx.empty() || (pEnd == nullptr) || (*pEnd != '\0'))
+			return false;
+		return McpIsDeviceVisible(idx);
+	}
+
+	// Drops the query rows whose device idx (column idxColumn) the caller may not see
+	static void McpFilterDeviceRows(std::vector<std::vector<std::string>> &rows, const size_t idxColumn)
+	{
+		const McpDeviceVisibility vis = McpGetDeviceVisibility();
+		if (vis.bAll)
+			return;
+		rows.erase(std::remove_if(rows.begin(), rows.end(),
+					  [&vis, idxColumn](const std::vector<std::string> &row) { return (row.size() <= idxColumn) || !vis.Contains(row[idxColumn]); }),
+			   rows.end());
+	}
+
+	// The only way MCP code may fetch the device list: applies the caller's device sharing.
+	// Admins get the unrestricted list (an admin username would otherwise apply the admin's own
+	// share list). Other callers get the list GetJSonDevices builds for their username, which is
+	// then filtered again by device idx so an empty, unknown or inconsistent user sees no device.
+	// Scene and group rows are not shared per user, so they are kept as GetJSonDevices returns them.
+	static void McpGetJSonDevices(Json::Value &root, const std::string &rused, const std::string &rfilter, const std::string &order, const std::string &rowid,
+				      const std::string &planID, const std::string &floorID, const bool bDisplayHidden, const bool bDisplayDisabled,
+				      const bool bFetchFavorites, const time_t LastUpdate, const std::string &hardwareid)
+	{
+		if (tl_callerCtx.rights == http::server::URIGHTS_ADMIN)
+		{
+			m_webservers.GetJSonDevices(root, rused, rfilter, order, rowid, planID, floorID, bDisplayHidden, bDisplayDisabled, bFetchFavorites, LastUpdate, "", hardwareid);
+			return;
+		}
+		const McpDeviceVisibility vis = McpGetDeviceVisibility();
+		if (tl_callerCtx.username.empty() || (!vis.bAll && vis.idxs.empty()))
+		{
+			// GetJSonDevices treats an empty or unknown username as unrestricted: never hand it one
+			return;
+		}
+		m_webservers.GetJSonDevices(root, rused, rfilter, order, rowid, planID, floorID, bDisplayHidden, bDisplayDisabled, bFetchFavorites, LastUpdate, tl_callerCtx.username, hardwareid);
+		if ((vis.bAll && hardwareid.empty()) || !root.isObject() || !root.isMember("result") || !root["result"].isArray())
+			return;
+		// The shared-devices branch of GetJSonDevices ignores the hardware filter, so apply it here
+		Json::Value filtered(Json::arrayValue);
+		for (const auto &item : root["result"])
+		{
+			const std::string sType = item.isMember("Type") ? item["Type"].asString() : "";
+			const bool bIsScene = (sType == "Scene") || (sType == "Group");
+			if (!bIsScene && !hardwareid.empty() && (!item.isMember("HardwareID") || (item["HardwareID"].asString() != hardwareid)))
+				continue;
+			if (bIsScene || vis.bAll || (item.isMember("idx") && vis.Contains(item["idx"].asString())))
+				filtered.append(item);
+		}
+		root["result"] = filtered;
+	}
 
 	static void SendProgress(const std::string& sid, const std::string& token, int progress, int total, const std::string& message)
 	{
@@ -844,6 +975,33 @@ namespace mcp		// Model Context Protocol
 		sResult += "Sensor timeout (min): " + std::to_string(iSensorTimeout) + "\n";
 		sResult += "Battery low notification threshold: " + std::to_string(iBatterLow) + "%\n";
 		sResult += "Active timer plan: " + std::to_string(iActivePlan) + "\n";
+
+		// Devices selected in the Energy Dashboard settings
+		std::string szESettings;
+		Json::Value esettings;
+		if (m_sql.GetPreferencesVar("ESettings", szESettings) && ParseJSon(szESettings, esettings))
+		{
+			static const std::pair<const char *, const char *> roles[] = {
+				{ "idP1", "Grid (P1 meter)" }, { "idSolar", "Solar" }, { "idGas", "Gas" }, { "idWater", "Water" },
+				{ "idBatteryEnergyIn", "Battery charge energy" }, { "idBatteryEnergyOut", "Battery discharge energy" },
+				{ "idBatteryWatt", "Battery power" }, { "idBatterySoc", "Battery state of charge" }, { "idBatteryVolt", "Battery voltage" },
+				{ "idOutsideTempSensor", "Outside temperature" }, { "idTextSensor", "Text" },
+				{ "idExtra1", "Extra 1" }, { "idExtra2", "Extra 2" }, { "idExtra3", "Extra 3" },
+			};
+			std::string sEnergy;
+			for (const auto &role : roles)
+			{
+				if (!esettings.isMember(role.first) || !esettings[role.first].isInt() || esettings[role.first].asInt() <= 0)
+					continue;
+				const int idx = esettings[role.first].asInt();
+				if (!McpIsDeviceVisible(static_cast<uint64_t>(idx)))
+					continue;
+				auto result = m_sql.safe_query("SELECT Name FROM DeviceStatus WHERE (ID == %d)", idx);
+				sEnergy += std::string("  ") + role.second + ": idx=" + std::to_string(idx) + " \"" + (result.empty() ? "(deleted device)" : result[0][0]) + "\"\n";
+			}
+			if (!sEnergy.empty())
+				sResult += "Energy Dashboard devices:\n" + sEnergy;
+		}
 		return sResult;
 	}
 
@@ -1269,6 +1427,73 @@ namespace mcp		// Model Context Protocol
 			}
 		},
 		{
+			"add_room",
+			"Create a room",
+			"Create a new room (plan). It is placed last in the room order. Returns the new room IDX.",
+			{
+				{ "name", "string", "Name of the new room", true, {} },
+			}
+		},
+		{
+			"update_room",
+			"Rename a room",
+			"Rename an existing room (plan).",
+			{
+				{ "roomname", "string", "Current name of the room", false, {} },
+				{ "room_id", "integer", "Room IDX (use either this or roomname)", false, {} },
+				{ "new_name", "string", "New name for the room", true, {} },
+			}
+		},
+		{
+			"delete_room",
+			"Delete a room",
+			"Permanently delete a room (plan) and all its device/scene assignments. The devices and scenes themselves are not deleted.",
+			{
+				{ "roomname", "string", "Name of the room", false, {} },
+				{ "room_id", "integer", "Room IDX (use either this or roomname)", false, {} },
+			}
+		},
+		{
+			"reorder_rooms",
+			"Change the order of the rooms",
+			"Set the display order of the rooms (plans). Rooms not listed keep their current relative order and are placed after the listed ones.",
+			{
+				{ "order", "string", "Comma separated room IDXs in the wanted order, e.g. \"3,1,2\"", true, {} },
+			}
+		},
+		{
+			"add_room_devices",
+			"Add devices or scenes to a room",
+			"Assign devices and/or scenes to a room (plan). Entries already in the room are skipped. New entries are placed at the end of the room.",
+			{
+				{ "roomname", "string", "Name of the room", false, {} },
+				{ "room_id", "integer", "Room IDX (use either this or roomname)", false, {} },
+				{ "device_ids", "string", "Comma separated device IDXs to add, e.g. \"12,15\"", false, {} },
+				{ "scene_ids", "string", "Comma separated scene/group IDXs to add, e.g. \"2,4\"", false, {} },
+			}
+		},
+		{
+			"remove_room_devices",
+			"Remove devices or scenes from a room",
+			"Remove devices and/or scenes from a room (plan). The devices and scenes themselves are not deleted.",
+			{
+				{ "roomname", "string", "Name of the room", false, {} },
+				{ "room_id", "integer", "Room IDX (use either this or roomname)", false, {} },
+				{ "device_ids", "string", "Comma separated device IDXs to remove, e.g. \"12,15\"", false, {} },
+				{ "scene_ids", "string", "Comma separated scene/group IDXs to remove, e.g. \"2,4\"", false, {} },
+			}
+		},
+		{
+			"reorder_room_devices",
+			"Change the order of devices in a room",
+			"Set the order of the devices and scenes inside a room (plan). Entries not listed keep their current relative order and are placed after the listed ones.",
+			{
+				{ "roomname", "string", "Name of the room", false, {} },
+				{ "room_id", "integer", "Room IDX (use either this or roomname)", false, {} },
+				{ "order", "string", "Comma separated entries in the wanted order. A plain number is a device IDX, a number prefixed with S is a scene IDX, e.g. \"12,S2,15\"", true, {} },
+			}
+		},
+		{
 			"get_scene_devices",
 			"Get devices in a scene",
 			"Return all devices that belong to a specific scene or group.",
@@ -1299,9 +1524,28 @@ namespace mcp		// Model Context Protocol
 			{}
 		},
 		{
+			"get_hardware_status",
+			"Get hardware status",
+			"Return the runtime status of the hardware adapters: enabled, started, last heartbeat, last data received, "
+			"data timeout, number of devices and the most recent device update. Use this to find out why devices "
+			"of a hardware adapter stopped updating.",
+			{
+				{ "hw_idx", "integer", "Optional hardware IDX to return only that adapter", false, {} },
+			}
+		},
+		{
 			"get_settings",
 			"Get system settings",
-			"Return key Domoticz system settings and preferences.",
+			"Return key Domoticz system settings and preferences, including the devices selected in the Energy Dashboard settings.",
+			{}
+		},
+		{
+			"get_energy_summary",
+			"Get today's energy summary",
+			"Return today's energy flows for the devices selected in the Energy Dashboard settings: grid import and "
+			"export, solar, battery charge and discharge, house consumption, how the energy flowed between grid, solar, "
+			"battery and house, and the self-sufficiency (share of the house consumption not taken from the grid). "
+			"Also today's gas and water usage when those devices are selected.",
 			{}
 		},
 		{
@@ -1409,8 +1653,10 @@ namespace mcp		// Model Context Protocol
 			"add_user_variable", "update_user_variable", "delete_user_variable",
 			"create_event", "update_event", "delete_event",
 			"update_device_value", "set_security_status",
+			"add_room", "update_room", "delete_room", "reorder_rooms",
+			"add_room_devices", "remove_room_devices", "reorder_room_devices",
 			// reads that expose scripts, credentials, configuration or accounts
-			"get_events", "get_event", "get_user_variables", "get_hardware",
+			"get_events", "get_event", "get_user_variables", "get_hardware", "get_hardware_status",
 			"get_settings", "get_users", "get_logging"
 		};
 
@@ -1469,6 +1715,13 @@ namespace mcp		// Model Context Protocol
 			{ "switch_scene",           switchScene },
 			{ "get_rooms",              getRooms },
 			{ "get_room_devices",       getRoomDevices },
+			{ "add_room",               addRoom },
+			{ "update_room",            updateRoom },
+			{ "delete_room",            deleteRoom },
+			{ "reorder_rooms",          reorderRooms },
+			{ "add_room_devices",       addRoomDevices },
+			{ "remove_room_devices",    removeRoomDevices },
+			{ "reorder_room_devices",   reorderRoomDevices },
 			{ "get_scene_devices",      getSceneDevices },
 			{ "get_scene_history",      getSceneHistory },
 			{ "get_user_variables",     getUserVariables },
@@ -1476,7 +1729,9 @@ namespace mcp		// Model Context Protocol
 			{ "update_user_variable",   updateUserVariable },
 			{ "delete_user_variable",   deleteUserVariable },
 			{ "get_hardware",           getHardware },
+			{ "get_hardware_status",    getHardwareStatus },
 			{ "get_settings",           getSystemSettings },
+			{ "get_energy_summary",     getEnergySummary },
 			{ "get_sun_times",          getSunTimes },
 			{ "get_cameras",            getCameras },
 			{ "get_floorplans",         getFloorplans },
@@ -1739,7 +1994,7 @@ namespace mcp		// Model Context Protocol
 			{
 				// All devices summary
 				Json::Value jsonDevices;
-				m_webservers.GetJSonDevices(jsonDevices, "true", "", "Name", "", "", "", false, false, false, 0, "", "");
+				McpGetJSonDevices(jsonDevices, "true", "", "Name", "", "", "", false, false, false, 0, "");
 				std::string sText;
 				int iCount = 0;
 				if (jsonDevices.isObject() && jsonDevices.isMember("result"))
@@ -1780,8 +2035,10 @@ namespace mcp		// Model Context Protocol
 					jsonRPCRep["error"]["message"] = "Invalid device idx in URI";
 					return;
 				}
-				auto result = m_sql.safe_query(
-					"SELECT Name, HardwareID, DeviceID, Type, SubType, nValue, sValue, LastUpdate FROM DeviceStatus WHERE ID=%d", nIdx);
+				std::vector<std::vector<std::string>> result;
+				if (McpIsDeviceVisible(static_cast<uint64_t>(nIdx)))
+					result = m_sql.safe_query(
+						"SELECT Name, HardwareID, DeviceID, Type, SubType, nValue, sValue, LastUpdate FROM DeviceStatus WHERE ID=%d", nIdx);
 				if (result.empty())
 				{
 					_log.Debug(DEBUG_WEBSERVER, "MCP: resources/read: No device found with IDX %d", nIdx);
@@ -1849,7 +2106,7 @@ namespace mcp		// Model Context Protocol
 				}
 				std::string sRoomName = planResult[0][0];
 				Json::Value jsonDevices;
-				m_webservers.GetJSonDevices(jsonDevices, "true", "", "Name", "", std::to_string(nIdx), "", false, false, false, 0, "", "");
+				McpGetJSonDevices(jsonDevices, "true", "", "Name", "", std::to_string(nIdx), "", false, false, false, 0, "");
 				std::string sText;
 				int iCount = 0;
 				if (jsonDevices.isObject() && jsonDevices.isMember("result"))
@@ -1923,6 +2180,7 @@ namespace mcp		// Model Context Protocol
 					"SELECT a.DeviceRowID, b.Name, a.Cmd, a.Level "
 					"FROM SceneDevices a JOIN DeviceStatus b ON b.ID=a.DeviceRowID "
 					"WHERE a.SceneRowID=%d ORDER BY b.Name", nIdx);
+				McpFilterDeviceRows(devResult, 0);
 				std::string sText;
 				if (devResult.empty())
 					sText = "Scene \"" + sSceneName + "\" has no devices.";
@@ -2165,9 +2423,10 @@ namespace mcp		// Model Context Protocol
 				int iTotal = 0;
 
 				auto devTimers = m_sql.safe_query(
-					"SELECT T.ID, T.Active, T.Time, T.Type, T.Cmd, T.Level, T.Days, D.Name "
+					"SELECT T.ID, T.Active, T.Time, T.Type, T.Cmd, T.Level, T.Days, D.Name, T.DeviceRowID "
 					"FROM Timers T LEFT JOIN DeviceStatus D ON D.ID=T.DeviceRowID "
 					"ORDER BY D.Name, T.Time");
+				McpFilterDeviceRows(devTimers, 8);
 				for (const auto &row : devTimers)
 				{
 					iTotal++;
@@ -2602,11 +2861,11 @@ namespace mcp		// Model Context Protocol
 
 		// Build lowercase partial for case-insensitive prefix matching
 		std::string sPartialLower = sPartial;
-		stdlower(sPartialLower);
+		stdlower_utf8(sPartialLower);
 
 		// Query rows: vector of strings (display value)
 		std::vector<std::string> candidates;
-		// When true the candidates are already filtered (e.g. via SQL LIKE), skip the prefix pass.
+		// When true the candidates are already filtered (substring match below), skip the prefix pass.
 		bool bAlreadyFiltered = false;
 
 		if (sRefType == "ref/prompt")
@@ -2619,12 +2878,14 @@ namespace mcp		// Model Context Protocol
 			}
 			else if (sRefName == "troubleshoot_device" && sArgName == "device")
 			{
-				auto rows = m_sql.safe_query("SELECT Name FROM DeviceStatus ORDER BY Name");
+				auto rows = m_sql.safe_query("SELECT Name, ID FROM DeviceStatus ORDER BY Name");
+				McpFilterDeviceRows(rows, 1);
 				for (const auto &row : rows)
 					candidates.push_back(row[0]);
 			}
-			else if (sRefName == "analyze_event" && sArgName == "event")
+			else if (sRefName == "analyze_event" && sArgName == "event" && tl_callerCtx.rights == http::server::URIGHTS_ADMIN)
 			{
+				// Event scripts are admin-only, so are their names
 				auto rows = m_sql.safe_query("SELECT Name FROM EventMaster ORDER BY Name");
 				for (const auto &row : rows)
 					candidates.push_back(row[0]);
@@ -2638,9 +2899,17 @@ namespace mcp		// Model Context Protocol
 		}
 		else if (sRefType == "ref/resource")
 		{
+			// User variables and events are admin-only resources, so are their names
+			if (((sRefName.find("domoticz://user-variable/") != std::string::npos) || (sRefName.find("domoticz://event/") != std::string::npos))
+				&& (tl_callerCtx.rights != http::server::URIGHTS_ADMIN))
+			{
+				emptyResult();
+				return;
+			}
 			if (sRefName.find("domoticz://device/") != std::string::npos)
 			{
 				auto rows = m_sql.safe_query("SELECT ID, Name FROM DeviceStatus ORDER BY Name");
+				McpFilterDeviceRows(rows, 0);
 				for (const auto &row : rows)
 					candidates.push_back(row[0] + " - " + row[1]);
 			}
@@ -2678,7 +2947,7 @@ namespace mcp		// Model Context Protocol
 		else if (sRefType == "ref/tool")
 		{
 			int bToolReportedTotal = 0;
-			auto loadLikeRows = [&](const std::vector<std::vector<std::string>> &rows) -> bool {
+			auto loadFilteredRows = [&](const std::vector<std::vector<std::string>> &rows) -> bool {
 				bool overflow = (rows.size() > 20);
 				int limit = overflow ? 20 : static_cast<int>(rows.size());
 				for (int i = 0; i < limit; ++i)
@@ -2688,21 +2957,42 @@ namespace mcp		// Model Context Protocol
 				return overflow;
 			};
 
+			// SQL LIKE only ignores case for ASCII, so match the partial
+			// in C++ with stdlower_utf8 on both sides (KÜ matches Küche).
+			// Keeps the ORDER BY Name order and stops at 21 rows so the
+			// loader above can report hasMore past the 20-value limit.
+			auto filterByPartial = [&](const std::vector<std::vector<std::string>> &rows) {
+				std::vector<std::vector<std::string>> filtered;
+				for (const auto &row : rows)
+				{
+					std::string sNameLower = row[0];
+					stdlower_utf8(sNameLower);
+					if (sPartialLower.empty() || (sNameLower.find(sPartialLower) != std::string::npos))
+						filtered.push_back(row);
+					if (filtered.size() >= 21)
+						break;
+				}
+				return filtered;
+			};
+
 			bool bToolHasMore = false;
 			if (sArgName == "name")
 			{
-				auto rows = m_sql.safe_query("SELECT Name FROM DeviceStatus WHERE Name LIKE '%%%q%%' ORDER BY Name LIMIT 21", sPartial.c_str());
-				bToolHasMore = loadLikeRows(rows);
+				// No SQL LIKE/LIMIT: the shared-device filter and the UTF-8
+				// substring match run in C++ after the query, cut to 21 rows
+				auto rows = m_sql.safe_query("SELECT Name, ID FROM DeviceStatus ORDER BY Name");
+				McpFilterDeviceRows(rows, 1);
+				bToolHasMore = loadFilteredRows(filterByPartial(rows));
 			}
 			else if (sArgName == "scene")
 			{
-				auto rows = m_sql.safe_query("SELECT Name FROM Scenes WHERE Name LIKE '%%%q%%' ORDER BY Name LIMIT 21", sPartial.c_str());
-				bToolHasMore = loadLikeRows(rows);
+				auto rows = m_sql.safe_query("SELECT Name FROM Scenes ORDER BY Name");
+				bToolHasMore = loadFilteredRows(filterByPartial(rows));
 			}
 			else if (sArgName == "room")
 			{
-				auto rows = m_sql.safe_query("SELECT Name FROM Plans WHERE Name LIKE '%%%q%%' ORDER BY Name LIMIT 21", sPartial.c_str());
-				bToolHasMore = loadLikeRows(rows);
+				auto rows = m_sql.safe_query("SELECT Name FROM Plans ORDER BY Name");
+				bToolHasMore = loadFilteredRows(filterByPartial(rows));
 			}
 			else if (sArgName == "level")
 			{
@@ -2752,7 +3042,7 @@ namespace mcp		// Model Context Protocol
 		for (const auto &candidate : candidates)
 		{
 			std::string candidateLower = candidate;
-			stdlower(candidateLower);
+			stdlower_utf8(candidateLower);
 			if (sPartialLower.empty() || (candidateLower.size() >= sPartialLower.size() && candidateLower.substr(0, sPartialLower.size()) == sPartialLower))
 				matches.push_back(candidate);
 		}
@@ -2835,6 +3125,9 @@ namespace mcp		// Model Context Protocol
 			sSwitchName = args["switchname"].asString();
 			bFound = getDeviceByName(sSwitchName, device);
 		}
+		// Defense in depth: never control a device the caller may not see
+		if (bFound && !McpIsDeviceVisible(device["idx"].asString()))
+			bFound = false;
 		std::string sSwitchState = "No switch exists with the name " + sSwitchName;
 		if (bFound)
 		{
@@ -3028,6 +3321,9 @@ namespace mcp		// Model Context Protocol
 			sThermostatName = args["thermostatname"].asString();
 			bFound = getDeviceByName(sThermostatName, device);
 		}
+		// Defense in depth: never control a device the caller may not see
+		if (bFound && !McpIsDeviceVisible(device["idx"].asString()))
+			bFound = false;
 		std::string sThermostatState = "No thermostat exists with the name " + sThermostatName;
 		if (bFound)
 		{
@@ -3082,7 +3378,7 @@ namespace mcp		// Model Context Protocol
 		// Device counts
 		Json::Value jsonDevices;
 		std::string sUsed = "true";
-		m_webservers.GetJSonDevices(jsonDevices, sUsed, "", "", "", "", "", false, false, false, 0, "", "");
+		McpGetJSonDevices(jsonDevices, sUsed, "", "", "", "", "", false, false, false, 0, "");
 		int iDeviceCount = 0;
 		if (jsonDevices.isObject() && jsonDevices.isMember("result"))
 			iDeviceCount = jsonDevices["result"].size();
@@ -3116,11 +3412,11 @@ namespace mcp		// Model Context Protocol
 
 		// Lowercase the query for case-insensitive matching
 		std::string sQueryLower = sQuery;
-		stdlower(sQueryLower);
+		stdlower_utf8(sQueryLower);
 
 		Json::Value jsonDevices;
 		std::string sUsed = "true";
-		m_webservers.GetJSonDevices(jsonDevices, sUsed, sFilter, "", "", "", "", false, false, false, 0, "", "");
+		McpGetJSonDevices(jsonDevices, sUsed, sFilter, "", "", "", "", false, false, false, 0, "");
 
 		std::string sResult;
 		int iMatchCount = 0;
@@ -3132,18 +3428,18 @@ namespace mcp		// Model Context Protocol
 					continue;
 				std::string sName = device["Name"].asString();
 				std::string sNameLower = sName;
-				stdlower(sNameLower);
+				stdlower_utf8(sNameLower);
 				bool bMatch = (sNameLower.find(sQueryLower) != std::string::npos);
 				if (!bMatch && device.isMember("Type"))
 				{
 					std::string sTypeLower = device["Type"].asString();
-					stdlower(sTypeLower);
+					stdlower_utf8(sTypeLower);
 					bMatch = (sTypeLower.find(sQueryLower) != std::string::npos);
 				}
 				if (!bMatch && device.isMember("SubType"))
 				{
 					std::string sSubTypeLower = device["SubType"].asString();
-					stdlower(sSubTypeLower);
+					stdlower_utf8(sSubTypeLower);
 					bMatch = (sSubTypeLower.find(sQueryLower) != std::string::npos);
 				}
 				if (!bMatch)
@@ -3187,15 +3483,20 @@ namespace mcp		// Model Context Protocol
 
 	bool getDeviceByName(const std::string &sDeviceName, Json::Value &device)
 	{
-		Json::Value jsonDevices;
-		m_webservers.GetJSonDevices(jsonDevices, "true", "", "", "", "", "", false, false, false, 0, "", "");
-
-		for (const auto &dev : jsonDevices["result"])
+		// Devices of disabled hardware are found by idx, so find them by name too. Only when no
+		// enabled device has the name: a command by name must not move to a disabled namesake.
+		for (const bool bDisplayDisabled : { false, true })
 		{
-			if (dev.isObject() && dev.isMember("Name") && dev["Name"].asString() == sDeviceName)
+			Json::Value jsonDevices;
+			McpGetJSonDevices(jsonDevices, "true", "", "", "", "", "", false, bDisplayDisabled, false, 0, "");
+
+			for (const auto &dev : jsonDevices["result"])
 			{
-				device = dev;
-				return true;
+				if (dev.isObject() && dev.isMember("Name") && dev["Name"].asString() == sDeviceName)
+				{
+					device = dev;
+					return true;
+				}
 			}
 		}
 		return false;
@@ -3203,10 +3504,12 @@ namespace mcp		// Model Context Protocol
 
 	bool getDeviceByIdx(int nIdx, Json::Value &device)
 	{
+		if ((nIdx < 0) || !McpIsDeviceVisible(static_cast<uint64_t>(nIdx)))
+			return false;
 		Json::Value jsonDevices;
 		// bDisplayDisabled=true: include disabled devices so sensor history/short-log tools
 		// can still read data for devices that are temporarily disabled.
-		m_webservers.GetJSonDevices(jsonDevices, "true", "", "", "", "", "", false, true, false, 0, "", "");
+		McpGetJSonDevices(jsonDevices, "true", "", "", "", "", "", false, true, false, 0, "");
 		for (const auto &dev : jsonDevices["result"])
 		{
 			if (dev.isObject() && dev.isMember("idx") && dev["idx"].asString() == std::to_string(nIdx))
@@ -3285,7 +3588,7 @@ namespace mcp		// Model Context Protocol
 		Json::Value jsonDevices;
 		std::string sHwIdxFilter = (nHwIdx >= 0 ? std::to_string(nHwIdx) : "");
 		// empty hardwareid = return devices from all hardware adapters
-		m_webservers.GetJSonDevices(jsonDevices, sUsed, sFilter, "Name", "", "", "", false, false, false, 0, "", sHwIdxFilter);
+		McpGetJSonDevices(jsonDevices, sUsed, sFilter, "Name", "", "", "", false, false, false, 0, sHwIdxFilter);
 
 		std::string sResult;
 		int iCount = 0;
@@ -3354,6 +3657,27 @@ namespace mcp		// Model Context Protocol
 		std::string sResult;
 		bool bFound = false;
 
+		// The values as the device list shows them (counters for today, usage and their unit)
+		auto appendReadableValues = [](const Json::Value &device, std::string &sOut) {
+			// Same layout as the other lines: the value starts in column 13, or one space after a longer label
+			auto addLine = [&sOut](const std::string &sLabel, const std::string &sValue) {
+				std::string sLine = sLabel + ":";
+				sLine.resize(std::max<size_t>(13, sLine.size() + 1), ' ');
+				sOut += "  " + sLine + sValue + "\n";
+			};
+			static const char *fields[] = { "Usage", "UsageDeliv", "CounterToday", "Counter", "CounterDelivToday", "CounterDeliv" };
+			for (const char *field : fields)
+			{
+				if (device.isMember(field) && !device[field].asString().empty())
+					addLine(field, device[field].asString());
+			}
+			std::string sUnit = device.isMember("ValueUnits") ? device["ValueUnits"].asString() : "";
+			if (sUnit.empty() && device.isMember("vunit"))
+				sUnit = device["vunit"].asString();
+			if (!sUnit.empty())
+				addLine("Unit", sUnit);
+		};
+
 		if (bHasName)
 		{
 			Json::Value device;
@@ -3370,6 +3694,7 @@ namespace mcp		// Model Context Protocol
 					sResult += "  SubType:     " + device["SubType"].asString() + "\n";
 				if (device.isMember("Data"))
 					sResult += "  Data:        " + device["Data"].asString() + "\n";
+				appendReadableValues(device, sResult);
 				if (device.isMember("nValue"))
 					sResult += "  nValue:      " + device["nValue"].asString() + "\n";
 				if (device.isMember("sValue"))
@@ -3399,9 +3724,11 @@ namespace mcp		// Model Context Protocol
 		else
 		{
 			int nIdx = jsonAsIdx(args["idx"]);
-			auto result = m_sql.safe_query(
-				"SELECT DS.Name, DS.HardwareID, H.Name, DS.DeviceID, DS.Type, DS.SubType, DS.nValue, DS.sValue, DS.LastUpdate, DS.Used, DS.BatteryLevel, DS.SignalLevel "
-				"FROM DeviceStatus DS LEFT JOIN Hardware H ON DS.HardwareID=H.ID WHERE DS.ID=%d", nIdx);
+			std::vector<std::vector<std::string>> result;
+			if ((nIdx >= 0) && McpIsDeviceVisible(static_cast<uint64_t>(nIdx)))
+				result = m_sql.safe_query(
+					"SELECT DS.Name, DS.HardwareID, H.Name, DS.DeviceID, DS.Type, DS.SubType, DS.nValue, DS.sValue, DS.LastUpdate, DS.Used, DS.BatteryLevel, DS.SignalLevel "
+					"FROM DeviceStatus DS LEFT JOIN Hardware H ON DS.HardwareID=H.ID WHERE DS.ID=%d", nIdx);
 			if (!result.empty())
 			{
 				bFound = true;
@@ -3412,6 +3739,13 @@ namespace mcp		// Model Context Protocol
 				sResult += "  DeviceID:    " + row[3] + "\n";
 				sResult += "  Type:        " + row[4] + "\n";
 				sResult += "  SubType:     " + row[5] + "\n";
+				Json::Value device;
+				if (getDeviceByIdx(nIdx, device))
+				{
+					if (device.isMember("Data"))
+						sResult += "  Data:        " + device["Data"].asString() + "\n";
+					appendReadableValues(device, sResult);
+				}
 				sResult += "  nValue:      " + row[6] + "\n";
 				sResult += "  sValue:      " + row[7] + "\n";
 				sResult += "  LastUpdate:  " + row[8] + "\n";
@@ -4035,6 +4369,18 @@ namespace mcp		// Model Context Protocol
 		sResult += "------------|--------------------------------------\n";
 
 		const Json::Value& results = root["result"];
+
+		// Day prices of energy, gas and water counters, from the calendar table the counter is stored in
+		std::map<std::string, std::string> dayPrices;
+		if ((sSensor == "counter") && results.isArray() && !results.empty() && results[0].isMember("d"))
+		{
+			const bool bMultiMeter = (dType == pTypeP1Power) || (dType == pTypeCURRENT) || (dType == pTypeCURRENTENERGY);
+			auto priceResult = m_sql.safe_query("SELECT Date, Price FROM %s WHERE (DeviceRowID == %" PRIu64 ") AND (Date >= '%q') AND (Price != 0) ORDER BY Date ASC",
+				bMultiMeter ? "MultiMeter_Calendar" : "Meter_Calendar", nIdx, results[0]["d"].asString().substr(0, 10).c_str());
+			for (const auto &sd : priceResult)
+				dayPrices[sd[0].substr(0, 10)] = std_format("%.2f", atof(sd[1].c_str()));
+		}
+
 		for (const auto& row : results)
 		{
 			std::string sDate = row.isMember("d") ? row["d"].asString().substr(0, 10) : "?";
@@ -4130,6 +4476,10 @@ namespace mcp		// Model Context Protocol
 				}
 				else if (row.isMember("v"))
 					sLine += " " + row["v"].asString() + sUSuffix;
+
+				auto itPrice = dayPrices.find(sDate);
+				if (itPrice != dayPrices.end())
+					sLine += " price " + itPrice->second;
 
 				sResult += sLine + "\n";
 			}
@@ -4422,7 +4772,15 @@ namespace mcp		// Model Context Protocol
 			else if (dbasetable == "MultiMeter")
 			{
 				// row: 0=Value1..5=Value6, 6=Price, 7=Date
-				if (row.size() >= 8)
+				if ((row.size() >= 8) && (dType == pTypeP1Power))
+				{
+					// Value1/5 = import tariff 1/2 and Value2/6 = export tariff 1/2 in Wh, Value3/4 = actual import/export in W
+					auto kWh = [](const std::string &s) { return std_format("%.3f", atof(s.c_str()) / 1000.0); };
+					sLine += "  import_t1=" + kWh(row[0]) + "  import_t2=" + kWh(row[4]) +
+						"  export_t1=" + kWh(row[1]) + "  export_t2=" + kWh(row[5]) + " kWh" +
+						"  power_import=" + row[2] + "  power_export=" + row[3] + " W";
+				}
+				else if (row.size() >= 8)
 				{
 					const char *labels[] = { "v1", "v2", "v3", "v4", "v5", "v6" };
 					for (int i = 0; i < 6; ++i)
@@ -4937,6 +5295,9 @@ namespace mcp		// Model Context Protocol
 			sSwitchName = args["switchname"].asString();
 			bFound = getDeviceByName(sSwitchName, device);
 		}
+		// Defense in depth: never control a device the caller may not see
+		if (bFound && !McpIsDeviceVisible(device["idx"].asString()))
+			bFound = false;
 		std::string sResult;
 		if (!bFound)
 		{
@@ -4984,6 +5345,9 @@ namespace mcp		// Model Context Protocol
 			sSwitchName = args["switchname"].asString();
 			bFound = getDeviceByName(sSwitchName, device);
 		}
+		// Defense in depth: never control a device the caller may not see
+		if (bFound && !McpIsDeviceVisible(device["idx"].asString()))
+			bFound = false;
 		std::string sResult;
 		if (!bFound)
 		{
@@ -5040,6 +5404,9 @@ namespace mcp		// Model Context Protocol
 			sSwitchName = args["switchname"].asString();
 			bFound = getDeviceByName(sSwitchName, device);
 		}
+		// Defense in depth: never control a device the caller may not see
+		if (bFound && !McpIsDeviceVisible(device["idx"].asString()))
+			bFound = false;
 		std::string sResult;
 		if (!bFound)
 		{
@@ -5102,6 +5469,9 @@ namespace mcp		// Model Context Protocol
 				}
 			}
 		}
+		// Defense in depth: never control a device the caller may not see
+		if (bFound && !McpIsDeviceVisible(device["idx"].asString()))
+			bFound = false;
 		std::string sResult;
 		if (!bFound)
 		{
@@ -5172,6 +5542,9 @@ namespace mcp		// Model Context Protocol
 				}
 			}
 		}
+		// Defense in depth: never control a device the caller may not see
+		if (bFound && !McpIsDeviceVisible(device["idx"].asString()))
+			bFound = false;
 		std::string sResult;
 		if (!bFound)
 		{
@@ -5290,7 +5663,7 @@ namespace mcp		// Model Context Protocol
 	bool getRooms(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
 	{
 		auto result = m_sql.safe_query(
-			"SELECT ID, Name, [Order] FROM Plans WHERE (Name!='') ORDER BY Name");
+			"SELECT ID, Name, [Order] FROM Plans WHERE (Name!='') ORDER BY [Order], ID");
 
 		std::string sResult;
 		if (result.empty())
@@ -5346,7 +5719,7 @@ namespace mcp		// Model Context Protocol
 		{
 			std::string sPlanID = planResult[0][0];
 			Json::Value jsonDevices;
-			m_webservers.GetJSonDevices(jsonDevices, "true", "", "Name", "", sPlanID, "", false, false, false, 0, "", "");
+			McpGetJSonDevices(jsonDevices, "true", "", "Name", "", sPlanID, "", false, false, false, 0, "");
 			int iCount = 0;
 			std::string sDeviceList;
 			if (jsonDevices.isObject() && jsonDevices.isMember("result"))
@@ -5374,6 +5747,435 @@ namespace mcp		// Model Context Protocol
 				sResult = std::to_string(iCount) + " device(s) in room \"" + sRoomName + "\":\n" + sDeviceList;
 		}
 		mcp::setToolResult(jsonRPCRep, sResult, !bFound);
+		return true;
+	}
+
+	// Resolves a room (plan) from 'room_id' or 'roomname'.
+	// Returns false when neither parameter is present, bFound tells whether the room exists.
+	static bool resolveRoom(const Json::Value &args, bool &bFound, std::string &sPlanID, std::string &sRoomName)
+	{
+		const bool bHasId = args.isMember("room_id");
+		const bool bHasName = args.isMember("roomname") && !args["roomname"].asString().empty();
+		if (!bHasId && !bHasName)
+			return false;
+		std::vector<std::vector<std::string>> result;
+		if (bHasId)
+		{
+			const int nRoomId = jsonAsIdx(args["room_id"]);
+			sRoomName = "idx=" + std::to_string(nRoomId);
+			result = m_sql.safe_query("SELECT ID, Name FROM Plans WHERE ID=%d", nRoomId);
+		}
+		else
+		{
+			sRoomName = args["roomname"].asString();
+			result = m_sql.safe_query("SELECT ID, Name FROM Plans WHERE Name='%q'", sRoomName.c_str());
+		}
+		bFound = !result.empty();
+		if (bFound)
+		{
+			sPlanID = result[0][0];
+			sRoomName = result[0][1];
+		}
+		return true;
+	}
+
+	// Splits a comma separated string (or a JSON array) into trimmed, non-empty tokens.
+	static bool splitTokens(const Json::Value &v, std::vector<std::string> &tokens)
+	{
+		auto addToken = [&tokens](std::string s)
+		{
+			const size_t b = s.find_first_not_of(" \t\r\n");
+			if (b == std::string::npos)
+				return;
+			const size_t e = s.find_last_not_of(" \t\r\n");
+			tokens.push_back(s.substr(b, e - b + 1));
+		};
+		if (v.isArray())
+		{
+			for (const auto &e : v)
+				addToken(e.asString());
+			return true;
+		}
+		if (!v.isString() && !v.isNumeric())
+			return false;
+		std::stringstream ss(v.asString());
+		std::string token;
+		while (std::getline(ss, token, ','))
+			addToken(token);
+		return true;
+	}
+
+	// Parses a positive number, rejects anything else
+	static bool parseIdxToken(const std::string &s, int &nIdx)
+	{
+		if (s.empty() || s.size() > 9 || s.find_first_not_of("0123456789") != std::string::npos)
+			return false;
+		nIdx = std::stoi(s);
+		return true;
+	}
+
+	// One row of DeviceToPlansMap
+	struct RoomEntry
+	{
+		std::string mapID;
+		int type = 0; // 0 = device, 1 = scene/group
+		int rowID = 0;
+	};
+
+	static std::vector<RoomEntry> getRoomEntries(const std::string &sPlanID)
+	{
+		std::vector<RoomEntry> entries;
+		auto result = m_sql.safe_query("SELECT ID, DevSceneType, DeviceRowID FROM DeviceToPlansMap WHERE (PlanID=%d) ORDER BY [Order], ID", atoi(sPlanID.c_str()));
+		for (const auto &row : result)
+		{
+			RoomEntry e;
+			e.mapID = row[0];
+			e.type = (atoi(row[1].c_str()) == 1) ? 1 : 0;
+			e.rowID = atoi(row[2].c_str());
+			entries.push_back(e);
+		}
+		return entries;
+	}
+
+	static std::string describeRoomEntry(const RoomEntry &e)
+	{
+		auto result = (e.type == 1)
+			? m_sql.safe_query("SELECT Name FROM Scenes WHERE ID=%d", e.rowID)
+			: m_sql.safe_query("SELECT Name FROM DeviceStatus WHERE ID=%d", e.rowID);
+		const std::string sName = result.empty() ? "?" : result[0][0];
+		return (e.type == 1) ? "\"" + sName + "\" [scene idx=" + std::to_string(e.rowID) + "]"
+				     : "\"" + sName + "\" [idx=" + std::to_string(e.rowID) + "]";
+	}
+
+	static std::string describeRoomContents(const std::string &sPlanID, const std::string &sRoomName)
+	{
+		const auto entries = getRoomEntries(sPlanID);
+		if (entries.empty())
+			return "Room \"" + sRoomName + "\" is now empty.";
+		std::string s = "Room \"" + sRoomName + "\" now contains " + std::to_string(entries.size()) + " entr" + (entries.size() == 1 ? "y" : "ies") + " in this order:\n";
+		int pos = 1;
+		for (const auto &e : entries)
+			s += std::to_string(pos++) + ". " + describeRoomEntry(e) + "\n";
+		return s;
+	}
+
+	// Reads the optional 'device_ids' and 'scene_ids' parameters into (type, idx) pairs.
+	// Returns false (and fills sError) on malformed input, or when neither parameter holds an entry.
+	static bool parseRoomTargets(const Json::Value &args, std::vector<std::pair<int, int>> &targets, std::string &sError)
+	{
+		const char *szKeys[2] = { "device_ids", "scene_ids" };
+		for (int type = 0; type < 2; type++)
+		{
+			if (!args.isMember(szKeys[type]))
+				continue;
+			std::vector<std::string> tokens;
+			if (!splitTokens(args[szKeys[type]], tokens))
+			{
+				sError = std::string("Invalid '") + szKeys[type] + "', expected a comma separated list of IDXs.";
+				return false;
+			}
+			for (const auto &t : tokens)
+			{
+				int nIdx;
+				if (!parseIdxToken(t, nIdx))
+				{
+					sError = std::string("Invalid IDX \"") + t + "\" in '" + szKeys[type] + "'.";
+					return false;
+				}
+				targets.emplace_back(type, nIdx);
+			}
+		}
+		if (targets.empty())
+		{
+			sError = "Provide at least one IDX in 'device_ids' or 'scene_ids'.";
+			return false;
+		}
+		return true;
+	}
+
+	static std::string sanitizeRoomName(const std::string &sName)
+	{
+		const std::string s = HTMLSanitizer::Sanitize(sName);
+		const size_t b = s.find_first_not_of(" \t\r\n");
+		if (b == std::string::npos)
+			return "";
+		return s.substr(b, s.find_last_not_of(" \t\r\n") - b + 1);
+	}
+
+	bool addRoom(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		if (!args.isMember("name"))
+		{
+			_log.Debug(DEBUG_WEBSERVER, "MCP: addRoom: Missing required parameter 'name'");
+			return false;
+		}
+		const std::string sName = sanitizeRoomName(args["name"].asString());
+		if (sName.empty())
+		{
+			mcp::setToolResult(jsonRPCRep, "The room name cannot be empty.", true);
+			return true;
+		}
+		if (!m_sql.safe_query("SELECT ID FROM Plans WHERE Name='%q'", sName.c_str()).empty())
+		{
+			mcp::setToolResult(jsonRPCRep, "A room named \"" + sName + "\" already exists.", true);
+			return true;
+		}
+		m_sql.safe_query("INSERT INTO Plans (Name) VALUES ('%q')", sName.c_str());
+		auto result = m_sql.safe_query("SELECT ID FROM Plans WHERE Name='%q' ORDER BY ID DESC LIMIT 1", sName.c_str());
+		const std::string sIdx = result.empty() ? "?" : result[0][0];
+		mcp::setToolResult(jsonRPCRep, "Room \"" + sName + "\" created with idx=" + sIdx + ".", false);
+		return true;
+	}
+
+	bool updateRoom(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		bool bFound = false;
+		std::string sPlanID, sRoomName;
+		if (!resolveRoom(args, bFound, sPlanID, sRoomName) || !args.isMember("new_name"))
+		{
+			_log.Debug(DEBUG_WEBSERVER, "MCP: updateRoom: Missing required parameter 'roomname'/'room_id' or 'new_name'");
+			return false;
+		}
+		if (!bFound)
+		{
+			mcp::setToolResult(jsonRPCRep, "No room (plan) exists with the name \"" + sRoomName + "\".", true);
+			return true;
+		}
+		const std::string sNewName = sanitizeRoomName(args["new_name"].asString());
+		if (sNewName.empty())
+		{
+			mcp::setToolResult(jsonRPCRep, "The new room name cannot be empty.", true);
+			return true;
+		}
+		if (!m_sql.safe_query("SELECT ID FROM Plans WHERE Name='%q' AND ID!=%d", sNewName.c_str(), atoi(sPlanID.c_str())).empty())
+		{
+			mcp::setToolResult(jsonRPCRep, "A room named \"" + sNewName + "\" already exists.", true);
+			return true;
+		}
+		m_sql.safe_query("UPDATE Plans SET Name='%q' WHERE (ID=%d)", sNewName.c_str(), atoi(sPlanID.c_str()));
+		mcp::setToolResult(jsonRPCRep, "Room \"" + sRoomName + "\" (idx=" + sPlanID + ") renamed to \"" + sNewName + "\".", false);
+		return true;
+	}
+
+	bool deleteRoom(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		bool bFound = false;
+		std::string sPlanID, sRoomName;
+		if (!resolveRoom(args, bFound, sPlanID, sRoomName))
+		{
+			_log.Debug(DEBUG_WEBSERVER, "MCP: deleteRoom: Missing required parameter 'roomname' or 'room_id'");
+			return false;
+		}
+		if (!bFound)
+		{
+			mcp::setToolResult(jsonRPCRep, "No room (plan) exists with the name \"" + sRoomName + "\".", true);
+			return true;
+		}
+		const int nPlanID = atoi(sPlanID.c_str());
+		const size_t iEntries = getRoomEntries(sPlanID).size();
+		m_sql.safe_query("DELETE FROM DeviceToPlansMap WHERE (PlanID=%d)", nPlanID);
+		m_sql.safe_query("DELETE FROM Plans WHERE (ID=%d)", nPlanID);
+		mcp::setToolResult(jsonRPCRep, "Room \"" + sRoomName + "\" (idx=" + sPlanID + ") deleted, " + std::to_string(iEntries) + " device/scene assignment(s) removed.", false);
+		return true;
+	}
+
+	bool reorderRooms(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		std::vector<std::string> tokens;
+		if (!args.isMember("order") || !splitTokens(args["order"], tokens) || tokens.empty())
+		{
+			_log.Debug(DEBUG_WEBSERVER, "MCP: reorderRooms: Missing or invalid required parameter 'order'");
+			return false;
+		}
+		std::vector<int> ordered;
+		for (const auto &t : tokens)
+		{
+			int nIdx;
+			if (!parseIdxToken(t, nIdx))
+			{
+				mcp::setToolResult(jsonRPCRep, "Invalid room IDX \"" + t + "\" in 'order'.", true);
+				return true;
+			}
+			if (m_sql.safe_query("SELECT ID FROM Plans WHERE ID=%d", nIdx).empty())
+			{
+				mcp::setToolResult(jsonRPCRep, "No room exists with idx=" + t + ", nothing was changed.", true);
+				return true;
+			}
+			if (std::find(ordered.begin(), ordered.end(), nIdx) == ordered.end())
+				ordered.push_back(nIdx);
+		}
+		// Rooms that were not mentioned follow in their current order
+		auto current = m_sql.safe_query("SELECT ID FROM Plans ORDER BY [Order], ID");
+		for (const auto &row : current)
+		{
+			const int nIdx = atoi(row[0].c_str());
+			if (std::find(ordered.begin(), ordered.end(), nIdx) == ordered.end())
+				ordered.push_back(nIdx);
+		}
+		int pos = 1;
+		for (const int nIdx : ordered)
+			m_sql.safe_query("UPDATE Plans SET [Order]=%d WHERE (ID=%d)", pos++, nIdx);
+
+		std::string sResult = "Room order updated:\n";
+		auto rooms = m_sql.safe_query("SELECT ID, Name FROM Plans WHERE (Name!='') ORDER BY [Order], ID");
+		pos = 1;
+		for (const auto &row : rooms)
+			sResult += std::to_string(pos++) + ". \"" + row[1] + "\" [idx=" + row[0] + "]\n";
+		mcp::setToolResult(jsonRPCRep, sResult, false);
+		return true;
+	}
+
+	bool addRoomDevices(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		bool bFound = false;
+		std::string sPlanID, sRoomName;
+		if (!resolveRoom(args, bFound, sPlanID, sRoomName))
+		{
+			_log.Debug(DEBUG_WEBSERVER, "MCP: addRoomDevices: Missing required parameter 'roomname' or 'room_id'");
+			return false;
+		}
+		if (!bFound)
+		{
+			mcp::setToolResult(jsonRPCRep, "No room (plan) exists with the name \"" + sRoomName + "\".", true);
+			return true;
+		}
+		std::vector<std::pair<int, int>> targets;
+		std::string sError;
+		if (!parseRoomTargets(args, targets, sError))
+		{
+			mcp::setToolResult(jsonRPCRep, sError, true);
+			return true;
+		}
+		// Validate everything first so a bad IDX does not leave a half applied change
+		for (const auto &t : targets)
+		{
+			auto result = (t.first == 1) ? m_sql.safe_query("SELECT ID FROM Scenes WHERE ID=%d", t.second)
+						     : m_sql.safe_query("SELECT ID FROM DeviceStatus WHERE ID=%d", t.second);
+			if (result.empty())
+			{
+				mcp::setToolResult(jsonRPCRep, std::string("No ") + (t.first == 1 ? "scene" : "device") + " exists with idx=" + std::to_string(t.second) + ", nothing was changed.", true);
+				return true;
+			}
+		}
+		const int nPlanID = atoi(sPlanID.c_str());
+		int iAdded = 0, iSkipped = 0;
+		for (const auto &t : targets)
+		{
+			if (!m_sql.safe_query("SELECT ID FROM DeviceToPlansMap WHERE (DeviceRowID=%d) AND (DevSceneType=%d) AND (PlanID=%d)", t.second, t.first, nPlanID).empty())
+			{
+				iSkipped++;
+				continue;
+			}
+			m_sql.safe_query("INSERT INTO DeviceToPlansMap (DevSceneType, DeviceRowID, PlanID) VALUES (%d,%d,%d)", t.first, t.second, nPlanID);
+			iAdded++;
+		}
+		std::string sResult = std::to_string(iAdded) + " entr" + (iAdded == 1 ? "y" : "ies") + " added to room \"" + sRoomName + "\"";
+		if (iSkipped)
+			sResult += ", " + std::to_string(iSkipped) + " already present";
+		sResult += ".\n" + describeRoomContents(sPlanID, sRoomName);
+		mcp::setToolResult(jsonRPCRep, sResult, false);
+		return true;
+	}
+
+	bool removeRoomDevices(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		bool bFound = false;
+		std::string sPlanID, sRoomName;
+		if (!resolveRoom(args, bFound, sPlanID, sRoomName))
+		{
+			_log.Debug(DEBUG_WEBSERVER, "MCP: removeRoomDevices: Missing required parameter 'roomname' or 'room_id'");
+			return false;
+		}
+		if (!bFound)
+		{
+			mcp::setToolResult(jsonRPCRep, "No room (plan) exists with the name \"" + sRoomName + "\".", true);
+			return true;
+		}
+		std::vector<std::pair<int, int>> targets;
+		std::string sError;
+		if (!parseRoomTargets(args, targets, sError))
+		{
+			mcp::setToolResult(jsonRPCRep, sError, true);
+			return true;
+		}
+		const int nPlanID = atoi(sPlanID.c_str());
+		int iRemoved = 0, iMissing = 0;
+		for (const auto &t : targets)
+		{
+			if (m_sql.safe_query("SELECT ID FROM DeviceToPlansMap WHERE (DeviceRowID=%d) AND (DevSceneType=%d) AND (PlanID=%d)", t.second, t.first, nPlanID).empty())
+			{
+				iMissing++;
+				continue;
+			}
+			m_sql.safe_query("DELETE FROM DeviceToPlansMap WHERE (DeviceRowID=%d) AND (DevSceneType=%d) AND (PlanID=%d)", t.second, t.first, nPlanID);
+			iRemoved++;
+		}
+		std::string sResult = std::to_string(iRemoved) + " entr" + (iRemoved == 1 ? "y" : "ies") + " removed from room \"" + sRoomName + "\"";
+		if (iMissing)
+			sResult += ", " + std::to_string(iMissing) + " not in the room";
+		sResult += ".\n" + describeRoomContents(sPlanID, sRoomName);
+		mcp::setToolResult(jsonRPCRep, sResult, false);
+		return true;
+	}
+
+	bool reorderRoomDevices(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		bool bFound = false;
+		std::string sPlanID, sRoomName;
+		std::vector<std::string> tokens;
+		if (!resolveRoom(args, bFound, sPlanID, sRoomName) || !args.isMember("order") || !splitTokens(args["order"], tokens) || tokens.empty())
+		{
+			_log.Debug(DEBUG_WEBSERVER, "MCP: reorderRoomDevices: Missing or invalid required parameter 'roomname'/'room_id' or 'order'");
+			return false;
+		}
+		if (!bFound)
+		{
+			mcp::setToolResult(jsonRPCRep, "No room (plan) exists with the name \"" + sRoomName + "\".", true);
+			return true;
+		}
+		const auto entries = getRoomEntries(sPlanID);
+		std::vector<std::string> orderedMapIDs;
+		for (const auto &t : tokens)
+		{
+			int type = 0;
+			std::string sNum = t;
+			if (!sNum.empty() && (sNum[0] == 'S' || sNum[0] == 's'))
+			{
+				type = 1;
+				sNum = sNum.substr(1);
+			}
+			int nIdx;
+			if (!parseIdxToken(sNum, nIdx))
+			{
+				mcp::setToolResult(jsonRPCRep, "Invalid entry \"" + t + "\" in 'order'.", true);
+				return true;
+			}
+			auto it = std::find_if(entries.begin(), entries.end(), [&](const RoomEntry &e) { return e.type == type && e.rowID == nIdx; });
+			if (it == entries.end())
+			{
+				mcp::setToolResult(jsonRPCRep, std::string(type ? "Scene" : "Device") + " idx=" + std::to_string(nIdx) + " is not in room \"" + sRoomName + "\", nothing was changed.", true);
+				return true;
+			}
+			if (std::find(orderedMapIDs.begin(), orderedMapIDs.end(), it->mapID) == orderedMapIDs.end())
+				orderedMapIDs.push_back(it->mapID);
+		}
+		// Entries that were not mentioned follow in their current order
+		for (const auto &e : entries)
+			if (std::find(orderedMapIDs.begin(), orderedMapIDs.end(), e.mapID) == orderedMapIDs.end())
+				orderedMapIDs.push_back(e.mapID);
+
+		int pos = 1;
+		for (const auto &sMapID : orderedMapIDs)
+			m_sql.safe_query("UPDATE DeviceToPlansMap SET [Order]=%d WHERE (ID=%d) AND (PlanID=%d)", pos++, atoi(sMapID.c_str()), atoi(sPlanID.c_str()));
+
+		mcp::setToolResult(jsonRPCRep, describeRoomContents(sPlanID, sRoomName), false);
 		return true;
 	}
 
@@ -5418,6 +6220,7 @@ namespace mcp		// Model Context Protocol
 				"SELECT a.DeviceRowID, b.Name, a.Cmd, a.Level "
 				"FROM SceneDevices a JOIN DeviceStatus b ON b.ID=a.DeviceRowID "
 				"WHERE a.SceneRowID=%d ORDER BY b.Name", nSceneIdx);
+			McpFilterDeviceRows(devResult, 0);
 			if (devResult.empty())
 			{
 				sResult = "Scene \"" + sSceneName + "\" has no devices assigned.";
@@ -5511,9 +6314,117 @@ namespace mcp		// Model Context Protocol
 		return true;
 	}
 
+	bool getHardwareStatus(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		const Json::Value &args = jsonRequest["params"]["arguments"];
+		std::vector<std::vector<std::string>> result;
+		if (args.isMember("hw_idx") && !args["hw_idx"].isNull())
+			result = m_sql.safe_query("SELECT ID, Name, Enabled, Type, DataTimeout FROM Hardware WHERE (ID == %d)", jsonAsIdx(args["hw_idx"]));
+		else
+			result = m_sql.safe_query("SELECT ID, Name, Enabled, Type, DataTimeout FROM Hardware ORDER BY Name");
+		if (result.empty())
+		{
+			mcp::setToolResult(jsonRPCRep, "No hardware found.", false);
+			return true;
+		}
+
+		auto formatTime = [](const time_t t) -> std::string {
+			if (t == 0)
+				return "never";
+			struct tm ltime;
+			localtime_r(&t, &ltime);
+			return std_format("%04d-%02d-%02d %02d:%02d:%02d", ltime.tm_year + 1900, ltime.tm_mon + 1, ltime.tm_mday, ltime.tm_hour, ltime.tm_min, ltime.tm_sec);
+		};
+
+		std::string sResult = std::to_string(result.size()) + " hardware adapter(s):\n";
+		for (const auto &row : result)
+		{
+			const int hwID = atoi(row[0].c_str());
+			const bool bEnabled = (atoi(row[2].c_str()) == 1);
+			sResult += "- \"" + row[1] + "\" [idx=" + row[0] + ", type=" + std::string(Hardware_Type_Desc(atoi(row[3].c_str()))) + "]\n";
+			sResult += std::string("  Enabled:            ") + (bEnabled ? "yes" : "no") + "\n";
+
+			CDomoticzHardwareBase *pHardware = m_mainworker.GetHardware(hwID);
+			if (pHardware)
+			{
+				sResult += std::string("  Started:            ") + (pHardware->IsStarted() ? "yes" : "no") + "\n";
+				sResult += "  Last heartbeat:     " + formatTime(pHardware->m_LastHeartbeat) + "\n";
+				sResult += "  Last data received: " + formatTime(pHardware->m_LastHeartbeatReceive) + "\n";
+			}
+			else if (bEnabled)
+				sResult += "  Started:            no (not running)\n";
+
+			const int iDataTimeout = atoi(row[4].c_str());
+			sResult += "  Data timeout:       " + (iDataTimeout > 0 ? std::to_string(iDataTimeout) + " s" : std::string("disabled")) + "\n";
+
+			auto devResult = m_sql.safe_query("SELECT COUNT(*), MAX(LastUpdate) FROM DeviceStatus WHERE (HardwareID == %d)", hwID);
+			if (!devResult.empty())
+			{
+				sResult += "  Devices:            " + devResult[0][0] + "\n";
+				if (!devResult[0][1].empty())
+					sResult += "  Last device update: " + devResult[0][1] + "\n";
+			}
+		}
+		mcp::setToolResult(jsonRPCRep, sResult, false);
+		return true;
+	}
+
 	bool getSystemSettings(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
 	{
 		mcp::setToolResult(jsonRPCRep, buildSettingsText(), false);
+		return true;
+	}
+
+	bool getEnergySummary(const Json::Value &jsonRequest, Json::Value &jsonRPCRep)
+	{
+		_tEnergyBalance eb;
+		if (!CalculateEnergyBalanceToday(eb))
+		{
+			mcp::setToolResult(jsonRPCRep, "No grid (P1) meter is selected in the Energy Dashboard settings, so there is no energy summary.", false);
+			return true;
+		}
+
+		auto kWh = [](const double v) { return std_format("%.3f kWh", v); };
+		std::string sResult = "Energy summary for today\n";
+		sResult += "========================\n";
+		sResult += "Calculated from: " + std::string(eb.Method == "5min"
+			? std_format("%d short log intervals (flows split per interval)", eb.Intervals)
+			: "today's counters (no short log available, flows not split)") + "\n";
+		sResult += "Grid import:       " + kWh(eb.Import) + "\n";
+		sResult += "Grid export:       " + kWh(eb.Export) + "\n";
+		sResult += "Solar:             " + kWh(eb.Solar) + "\n";
+		sResult += "Battery charge:    " + kWh(eb.BatteryIn) + "\n";
+		sResult += "Battery discharge: " + kWh(eb.BatteryOut) + "\n";
+		sResult += "House consumption: " + kWh(eb.House) + "\n";
+		if (eb.Method == "5min")
+		{
+			sResult += "Flows:\n";
+			sResult += "  Solar to house:     " + kWh(eb.SolarToHouse) + "\n";
+			sResult += "  Solar to battery:   " + kWh(eb.SolarToBattery) + "\n";
+			sResult += "  Solar to grid:      " + kWh(eb.SolarToGrid) + "\n";
+			sResult += "  Battery to house:   " + kWh(eb.BatteryToHouse) + "\n";
+			sResult += "  Battery to grid:    " + kWh(eb.BatteryToGrid) + "\n";
+			sResult += "  Grid to house:      " + kWh(eb.GridToHouse) + "\n";
+			sResult += "  Grid to battery:    " + kWh(eb.GridToBattery) + "\n";
+		}
+		sResult += "Self-sufficiency:  " + (eb.SelfSufficiency >= 0 ? std_format("%.0f%%", eb.SelfSufficiency) : std::string("unknown (no consumption yet)")) + "\n";
+
+		// Gas and water of today, as the Energy Dashboard shows them
+		std::string szESettings;
+		Json::Value esettings;
+		if (m_sql.GetPreferencesVar("ESettings", szESettings) && ParseJSon(szESettings, esettings))
+		{
+			for (const auto &role : { std::make_pair("idGas", "Gas today:         "), std::make_pair("idWater", "Water today:       ") })
+			{
+				if (!esettings.isMember(role.first) || !esettings[role.first].isInt() || esettings[role.first].asInt() <= 0)
+					continue;
+				Json::Value device;
+				if (getDeviceByIdx(esettings[role.first].asInt(), device) && device.isMember("CounterToday"))
+					sResult += role.second + device["CounterToday"].asString() + "\n";
+			}
+		}
+
+		mcp::setToolResult(jsonRPCRep, sResult, false);
 		return true;
 	}
 

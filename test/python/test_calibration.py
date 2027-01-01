@@ -69,6 +69,7 @@ import base64
 import json
 import os
 import shutil
+import random
 import socket
 import subprocess
 import sys
@@ -201,11 +202,23 @@ def check_field(path, label, raw, calib, dev, field, expected, tol=0.05):
 # Harness: throwaway Domoticz instance (mirrors test_api_sweep.py)
 # ---------------------------------------------------------------------------
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
+    # Domoticz accepts ports up to 49151, and Windows can hand out higher ones when asked for any
+    while True:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        if p <= 49151:
+            return p
+        s = socket.socket()
+        try:
+            p = random.randint(20000, 49151)
+            s.bind(("127.0.0.1", p))
+            return p
+        except OSError:
+            continue
+        finally:
+            s.close()
 
 
 def repo_root(exe):

@@ -46,6 +46,7 @@ class MQTTAutoDiscover : public MQTT
 		std::string percentage_value_template;
 
 		int speed_range_max = 100; //The maximum of numeric output range (representing 100 %). The percentage_step is defined by 100 / the number of speeds within the speed range.
+		std::map<int, std::string> fan_speed_names; //from a percentage_command_template lookup table, like {0:'off', 1:'low'}[value]
 		int speed_range_min = 1; //The minimum of numeric output range (off not included, so speed_range_min - 1 represents 0 %). The percentage_step is defined by 100 / the number of speeds within the speed range.
 
 		std::string unit_of_measurement;
@@ -69,6 +70,13 @@ class MQTTAutoDiscover : public MQTT
 		std::string payload_press = "PRESS";
 		int position_open = 100;
 		int position_closed = 0;
+
+		// Cover text states on state_topic (Home Assistant cover spec defaults)
+		std::string state_open = "open";
+		std::string state_closed = "closed";
+		std::string state_opening = "opening";
+		std::string state_closing = "closing";
+		std::string state_stopped = "stopped";
 
 		bool bIsOptimistic = false;
 
@@ -165,9 +173,22 @@ class MQTTAutoDiscover : public MQTT
 
 		bool bOnline = false;
 		bool bUseLegacyClimate = false;
+		// Climate devices with only a heating (low) and cooling (high) setpoint: the combined
+		// thermostat device shows the one that belongs to the current mode
+		std::string climate_mode;
+		double setpoint_low = 0;
+		double setpoint_high = 0;
+		bool bHaveSetpointLow = false;
+		bool bHaveSetpointHigh = false;
 		time_t last_received = 0;
 		std::string last_value;
 		double prev_value = 0;
+		// a kWh total(_increasing) reading goes through the counter helper once, not again when another
+		// sensor of the device makes us process the same value
+		uint32_t value_seq = 0;
+		uint32_t counted_seq = 0;
+		double counted_total = 0; // kWh
+		bool bValueRetained = false;
 		std::string last_topic;
 		bool bIsJSON = false;
 		bool bIsNull = false;
@@ -232,11 +253,17 @@ private:
 	void UpdateBlindPosition(_tMQTTASensor* pSensor);
 	bool SendCoverCommand(_tMQTTASensor* pSensor, const std::string& DeviceName, std::string command, int level, const std::string& user);
 	void CleanValueTemplate(std::string& szValueTemplate);
+	void CleanValueTemplateLegacy(std::string& szValueTemplate);
+	std::string GetLegacyTemplate(const std::string& szTemplate);
+	bool RenderStateTemplate(const std::string& szJinjaTemplate, const Json::Value& root, std::string& szResult);
+	bool RenderCommandTemplate(const std::string& szJinjaTemplate, const std::string& szValue, std::string& szPayload, const char* szAltName = nullptr, bool bNumericValue = false);
+	void LogJinjaFailureOnce(const std::string& szJinjaSource, const std::string& szError);
 	void FixCommandTopic(std::string& command_topic, std::string& state_template);
 	bool parseMapTemplate(const std::string& templateStr, std::vector<std::tuple<std::string, std::string>>& valuesMap, std::string& szKey);
 	std::string GetValueTemplateKey(const std::string& szValueTemplate);
-	std::string GetValueFromTemplate(Json::Value root, std::string szValueTemplate, bool &isNull);
+	std::string GetValueFromTemplate(const Json::Value& rootIn, const std::string& szTemplateIn, bool &isNull);
 	bool SetValueWithTemplate(Json::Value& root, std::string szValueTemplate, std::string szValue);
+	bool HaveReturnedEnergySensor(const _tMQTTASensor* pSensor);
 	bool GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& devType, uint8_t& subType, std::string& szOptions, int& nValue, std::string& sValue);
 	void ApplySignalLevelDevice(const _tMQTTASensor* pSensor);
 
@@ -248,6 +275,8 @@ private:
 		const int Unit,
 		const struct mosquitto_message* message
 		);
+	bool UseHighClimateSetpoint(const _tMQTTASensor* pSensor);
+	bool GetActiveClimateSetpoint(const _tMQTTASensor* pSensor, double& setpoint);
 
 	void on_auto_discovery_message(const struct mosquitto_message* message);
 	void handle_auto_discovery_sensor_message(const struct mosquitto_message* message,const std::string &subscribed_topic);
@@ -281,6 +310,7 @@ protected:
 	bool StopHardware() override;
 private:
 	std::string m_TopicDiscoveryPrefix;
+	bool m_bEnableNewDevicesByDefault = true;
 
 	std::map<std::string, _tMQTTADevice> m_discovered_devices;
 	std::map<std::string, _tMQTTASensor> m_discovered_sensors;

@@ -58,6 +58,7 @@
 
 #include "../hardware/Limitless.h"
 
+extern http::server::CWebServerHelper m_webservers;
 extern std::string szStartupFolder;
 extern std::string szUserDataFolder;
 extern std::string szWWWFolder;
@@ -150,6 +151,8 @@ namespace http
 			return result;
 		}
 
+		static std::string GetDatabaseFolder();
+
 		bool CWebServer::StartServer(server_settings& settings, const std::string& serverpath, const bool bIgnoreUsernamePassword)
 		{
 			if (!settings.is_enabled())
@@ -169,6 +172,11 @@ namespace http
 				iProxyHeaderFamily = static_cast<int>(ProxyHeaderFamily::XForwardedFor);
 			}
 			settings.trusted_proxy_header_family = static_cast<ProxyHeaderFamily>(iProxyHeaderFamily);
+			m_iProxyHeaderFamily = iProxyHeaderFamily;
+
+			// Large uploads (database restore) go to disk, next to the database: /tmp
+			// is held in memory on many systems
+			settings.body_spill_directory = GetDatabaseFolder() + "uploads";
 
 			m_server_alias = (settings.is_secure() == true) ? "SSL" : "HTTP";
 
@@ -278,36 +286,8 @@ namespace http
 			m_pWebEm->SetSessionCookieName("DMZSID");
 			m_pWebEm->SetSessionStore(this);
 
-			LoadUsers();
-
-			std::string TrustedNetworks;
-			if (m_sql.GetPreferencesVar("WebLocalNetworks", TrustedNetworks))
-			{
-				std::vector<std::string> strarray;
-				StringSplit(TrustedNetworks, ";", strarray);
-				for (const auto& str : strarray)
-					m_pWebEm->AddTrustedNetworks(str);
-			}
-
-			std::string sAllowedCorsOrigins;
-			int nCorsAllowTrusted = 0;
-			m_sql.GetPreferencesVar("WebAllowedCORSOrigins", sAllowedCorsOrigins);
-			m_sql.GetPreferencesVar("WebCORSAllowTrustedNetworks", nCorsAllowTrusted);
-			m_pWebEm->SetCorsPolicy(ParseCorsOrigins(sAllowedCorsOrigins), nCorsAllowTrusted != 0);
-			if (sAllowedCorsOrigins.find('*') != std::string::npos)
-				_log.Log(LOG_STATUS, "SECURITY RISK! CORS origin '*' is configured: every website can call the API from a browser on a trusted network! Restrict 'Allowed CORS origins' in Settings/Security to specific origins.");
-			if (bIgnoreUsernamePassword)
-			{
-				m_pWebEm->AddTrustedNetworks("0.0.0.0/0");	// IPv4
-				m_pWebEm->AddTrustedNetworks("::");	// IPv6
-				_log.Log(LOG_ERROR, "SECURITY RISK! Allowing access without username/password as all incoming traffic is considered trusted! Change admin password asap and restart Domoticz!");
-
-				if (m_users.empty())
-				{
-					AddUser(99999, "tmpadmin", "tmpadmin", "", "", (_eUserRights)URIGHTS_ADMIN, 0x1F);
-					_log.Debug(DEBUG_AUTH, "[Start server] Added tmpadmin User as no active Users where found!");
-				}
-			}
+			m_bIgnoreUsernamePassword = bIgnoreUsernamePassword;
+			ReloadSecuritySettings();
 
 			// register callbacks
 			if (m_iamsettings.is_enabled())
@@ -348,6 +328,7 @@ namespace http
 
 			m_pWebEm->RegisterActionCode("reloadpiface", [this](auto&& session, auto&& req, auto&& redirect_uri) { ReloadPiFace(session, req, redirect_uri); });
 			m_pWebEm->RegisterActionCode("restoredatabase", [this](auto&& session, auto&& req, auto&& redirect_uri) { RestoreDatabase(session, req, redirect_uri); });
+			m_pWebEm->AllowFileUpload("restoredatabase");
 			m_pWebEm->RegisterActionCode("sbfspotimportolddata", [this](auto&& session, auto&& req, auto&& redirect_uri) { SBFSpotImportOldData(session, req, redirect_uri); });
 
 			// Passkey/WebAuthn commands (bypass authentication - needed during login)
@@ -462,6 +443,15 @@ namespace http
 			RegisterCommandCode("bleboxclearnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_BleBoxClearNodes(session, req, root); }, URIGHTS_ADMIN);
 			RegisterCommandCode("bleboxautosearchingnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_BleBoxAutoSearchingNodes(session, req, root); }, URIGHTS_ADMIN);
 			RegisterCommandCode("bleboxupdatefirmware", [this](auto&& session, auto&& req, auto&& root) { Cmd_BleBoxUpdateFirmware(session, req, root); }, URIGHTS_ADMIN);
+
+			RegisterCommandCode("shellygetnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyGetNodes(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyaddnode", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyAddNode(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyremovenode", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyRemoveNode(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyrenamenode", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyRenameNode(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyclearnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyClearNodes(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyscan", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyScan(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyscanstatus", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyScanStatus(session, req, root); }, URIGHTS_ADMIN);
+			RegisterCommandCode("shellyscancancel", [this](auto&& session, auto&& req, auto&& root) { Cmd_ShellyScanCancel(session, req, root); }, URIGHTS_ADMIN);
 
 			RegisterCommandCode("lmssetmode", [this](auto&& session, auto&& req, auto&& root) { Cmd_LMSSetMode(session, req, root); }, URIGHTS_ADMIN);
 			RegisterCommandCode("lmsgetnodes", [this](auto&& session, auto&& req, auto&& root) { Cmd_LMSGetNodes(session, req, root); }, URIGHTS_ADMIN);
@@ -756,6 +746,7 @@ namespace http
 
 			//EnergyDashboard
 			RegisterCommandCode("getenergydashboarddevices", [this](auto&& session, auto&& req, auto&& root) { Cmd_GetEnergyDashboardDevices(session, req, root); });
+			RegisterCommandCode("getenergybalance", [this](auto&& session, auto&& req, auto&& root) { Cmd_GetEnergyBalance(session, req, root); });
 
 			//kWh stats
 			RegisterCommandCode("getkwhstats", [this](auto&& session, auto&& req, auto&& root) { Cmd_GetkWhStats(session, req, root); });
@@ -792,7 +783,14 @@ namespace http
 			try
 			{
 				if (m_pWebEm != nullptr)
+				{
+					// Tell clients why they are disconnected (1001) instead of a plain
+					// TCP close; already asked by CWebServerHelper::StopServers when
+					// all servers stop together.
+					if (CloseWebsockets(ws_close_code::going_away, "server shutting down") > 0)
+						sleep_milliseconds(kWebsocketCloseFlushMs);
 					m_pWebEm->Stop();
+				}
 				if (m_thread)
 				{
 					m_thread->join();
@@ -807,6 +805,19 @@ namespace http
 			catch (...)
 			{
 			}
+		}
+
+		int CWebServer::CloseWebsockets(const uint16_t code, const std::string& reason)
+		{
+			if (m_pWebEm == nullptr)
+				return 0;
+			int count = 0;
+			m_pWebEm->ForEachHandler([&count, code, &reason](IWebsocketHandler* pHandler) {
+				auto pDomoticzHandler = dynamic_cast<CDomoticzWebsocketHandler*>(pHandler);
+				if ((pDomoticzHandler != nullptr) && pDomoticzHandler->RequestClose(code, reason))
+					count++;
+			});
+			return count;
 		}
 
 		void CWebServer::SetWebCompressionMode(const _eWebCompressionMode gzmode)
@@ -863,16 +874,192 @@ namespace http
 			if (pSession->rights == 0)
 				return false; // viewer
 			// User
-			int iUser = FindUser(pSession->username.c_str());
-			if ((iUser < 0) || (iUser >= (int)m_users.size()))
+			if (Idx < 0)
 				return false;
+			return IsDeviceVisibleToUser(pSession->username, pSession->rights, static_cast<uint64_t>(Idx));
+		}
 
-			if (m_users[iUser].TotSensors == 0)
-				return true; // all sensors
+		bool CWebServer::CheckIdxAccess(WebEmSession& session, const uint64_t Idx)
+		{
+			if (IsDeviceVisibleToUser(session.username, session.rights, Idx))
+				return true;
+			session.reply_status = reply::forbidden;
+			return false;
+		}
 
+		bool CWebServer::CheckIdxAccess(WebEmSession& session, const std::string& Idx)
+		{
+			if (session.rights == URIGHTS_ADMIN)
+				return true;
+			// The handler parses the same string afterwards, so accept digits only: a value
+			// that parses differently here than there must not slip past the share check.
+			if (Idx.empty() || (Idx.size() > 18) || (Idx.find_first_not_of("0123456789") != std::string::npos))
+			{
+				session.reply_status = reply::forbidden;
+				return false;
+			}
+			return CheckIdxAccess(session, static_cast<uint64_t>(std::strtoull(Idx.c_str(), nullptr, 10)));
+		}
+
+		// Resolves the account whose device shares apply to a session user. Reads the database instead of
+		// m_users: that cache belongs to one web server, is only reloaded by the server that handled a user
+		// or share change, and is not locked against callers on other threads.
+		// Returns false when the user is unknown, inactive or an expired/removed access token (fail closed).
+		// Access tokens have no device shares, so bAllVisible is set for a valid token (as for GetJSonDevices).
+		bool CWebServer::ResolveSharedDevicesUser(const std::string& username, unsigned long& userID, bool& bAllVisible)
+		{
+			userID = 0;
+			bAllVisible = false;
+			if (username.empty())
+				return false;
+			if ((username.size() > 3) && (username.compare(0, 3, "at:") == 0))
+			{
+				// Only the "at:<digits>" form the token generator writes
+				if (username.find_first_not_of("0123456789", 3) != std::string::npos)
+					return false;
+				char* pEnd = nullptr;
+				const unsigned long tokenID = std::strtoul(username.c_str() + 3, &pEnd, 10);
+				if ((pEnd == nullptr) || (*pEnd != '\0'))
+					return false;
+				CSQLHelper::_tAccessToken at;
+				if (!m_sql.GetAccessToken(tokenID, at))
+					return false;
+				if ((at.Expiry != 0) && (at.Expiry < time(nullptr)))
+					return false;
+				bAllVisible = true;
+				return true;
+			}
+			// Compare decoded names, the same way LoadUsers reads them
+			std::vector<std::vector<std::string>> result = m_sql.safe_query("SELECT ID, Username FROM Users WHERE (Active == 1)");
+			for (const auto& sd : result)
+			{
+				if (base64_decode(sd[1]) == username)
+				{
+					userID = std::strtoul(sd[0].c_str(), nullptr, 10);
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool CWebServer::GetUserVisibleDevices(const std::string& username, const _eUserRights rights, std::set<uint64_t>& visibleIdxs)
+		{
+			visibleIdxs.clear();
+			if (rights == URIGHTS_ADMIN)
+				return true;
+			unsigned long userID = 0;
+			bool bAllVisible = false;
+			if (!ResolveSharedDevicesUser(username, userID, bAllVisible))
+				return false;
+			if (bAllVisible)
+				return true;
+
+			// Read the shares from the database, not the cached TotSensors (see ResolveSharedDevicesUser)
 			std::vector<std::vector<std::string>> result =
-				m_sql.safe_query("SELECT DeviceRowID FROM SharedDevices WHERE (SharedUserID == '%d') AND (DeviceRowID == '%d')", m_users[iUser].ID, Idx);
-			return (!result.empty());
+				m_sql.safe_query("SELECT DeviceRowID FROM SharedDevices WHERE (SharedUserID == %lu)", userID);
+			if (result.empty())
+				return true; // nothing shared means every device
+			for (const auto& sd : result)
+				visibleIdxs.insert(std::strtoull(sd[0].c_str(), nullptr, 10));
+			return false;
+		}
+
+		bool CWebServer::IsDeviceVisibleToUser(const std::string& username, const _eUserRights rights, const uint64_t idx)
+		{
+			if (rights == URIGHTS_ADMIN)
+				return true;
+			unsigned long userID = 0;
+			bool bAllVisible = false;
+			if (!ResolveSharedDevicesUser(username, userID, bAllVisible))
+				return false;
+			if (bAllVisible)
+				return true;
+
+			// Read the shares from the database, see GetUserVisibleDevices
+			std::vector<std::vector<std::string>> result =
+				m_sql.safe_query("SELECT COUNT(*), SUM(DeviceRowID == %" PRIu64 ") FROM SharedDevices WHERE (SharedUserID == %lu)", idx, userID);
+			if (result.empty() || (std::stoi(result[0][0]) == 0))
+				return true; // nothing shared means every device
+			return (std::atoi(result[0][1].c_str()) > 0);
+		}
+
+		std::set<uint64_t> CWebServer::GetEnergyDashboardDeviceIdxs()
+		{
+			std::set<uint64_t> idxs;
+			std::string szESettings;
+			Json::Value jSettings;
+			if (!m_sql.GetPreferencesVar("ESettings", szESettings) || !ParseJSon(szESettings, jSettings) || !jSettings.isObject())
+				return idxs;
+
+			auto add = [&idxs](const Json::Value& jIdx) {
+				if (jIdx.isInt() && (jIdx.asInt() > 0))
+					idxs.insert(static_cast<uint64_t>(jIdx.asInt()));
+			};
+			for (const char* szKey : { "idP1", "idGas", "idWater", "idSolar", "idBatteryWatt", "idBatterySoc", "idBatteryVolt", "idBatteryEnergyIn", "idBatteryEnergyOut",
+				"idTextSensor", "idOutsideTempSensor", "idExtra1", "idExtra2", "idExtra3" })
+				add(jSettings[szKey]);
+			for (const auto& jIdx : jSettings["idAirco"])
+				add(jIdx);
+			return idxs;
+		}
+
+		bool CWebServer::CheckIdxReadAccess(WebEmSession& session, const std::string& Idx)
+		{
+			if (session.rights == URIGHTS_ADMIN)
+				return true;
+			// Digits only, so this and the handler's own parsing see the same device
+			if (!Idx.empty() && (Idx.size() <= 18) && (Idx.find_first_not_of("0123456789") == std::string::npos)
+				&& (GetEnergyDashboardDeviceIdxs().count(std::strtoull(Idx.c_str(), nullptr, 10)) != 0))
+				return true;
+			return CheckIdxAccess(session, Idx);
+		}
+
+		void CWebServer::ReloadSecuritySettings()
+		{
+			if (m_pWebEm == nullptr)
+				return;
+
+			LoadUsers();
+
+			int iProxyHeaderFamily = static_cast<int>(ProxyHeaderFamily::XForwardedFor);
+			m_sql.GetPreferencesVar("WebProxyHeaderFamily", iProxyHeaderFamily);
+			if (iProxyHeaderFamily != m_iProxyHeaderFamily)
+				_log.Log(LOG_STATUS, "WebServer: Proxy header family changed, restart Domoticz to apply it.");
+
+			m_pWebEm->ClearTrustedNetworks();
+			std::string TrustedNetworks;
+			if (m_sql.GetPreferencesVar("WebLocalNetworks", TrustedNetworks))
+			{
+				std::vector<std::string> strarray;
+				StringSplit(TrustedNetworks, ";", strarray);
+				for (const auto& str : strarray)
+					m_pWebEm->AddTrustedNetworks(str);
+			}
+
+			std::string sAllowedCorsOrigins;
+			int nCorsAllowTrusted = 0;
+			m_sql.GetPreferencesVar("WebAllowedCORSOrigins", sAllowedCorsOrigins);
+			m_sql.GetPreferencesVar("WebCORSAllowTrustedNetworks", nCorsAllowTrusted);
+			m_pWebEm->SetCorsPolicy(ParseCorsOrigins(sAllowedCorsOrigins), nCorsAllowTrusted != 0);
+			if (sAllowedCorsOrigins.find('*') != std::string::npos)
+				_log.Log(LOG_STATUS, "SECURITY RISK! CORS origin '*' is configured: every website can call the API from a browser on a trusted network! Restrict 'Allowed CORS origins' in Settings/Security to specific origins.");
+
+			int nAllowPlainBasicAuth = 0;
+			m_sql.GetPreferencesVar("AllowPlainBasicAuth", nAllowPlainBasicAuth);
+			m_pWebEm->SetAllowPlainBasicAuth(nAllowPlainBasicAuth != 0);
+
+			if (m_bIgnoreUsernamePassword)
+			{
+				m_pWebEm->AddTrustedNetworks("0.0.0.0/0");	// IPv4
+				m_pWebEm->AddTrustedNetworks("::");	// IPv6
+				_log.Log(LOG_ERROR, "SECURITY RISK! Allowing access without username/password as all incoming traffic is considered trusted! Change admin password asap and restart Domoticz!");
+
+				if (m_users.empty())
+				{
+					AddUser(99999, "tmpadmin", "tmpadmin", "", "", (_eUserRights)URIGHTS_ADMIN, 0x1F);
+					_log.Debug(DEBUG_AUTH, "[Start server] Added tmpadmin User as no active Users where found!");
+				}
+			}
 		}
 
 		void CWebServer::LoadUsers()
@@ -1288,24 +1475,34 @@ namespace http
 				}
 			}
 
-			char szOrderBy[50];
+			// Reject SQL injection: rowid is used as an integer id list (IN (...)), hardwareid/planID/floorID
+			// as a single integer id, and order as a column name. Anything else is not a valid request.
+			if ((!rowid.empty() && rowid.find_first_not_of("0123456789,") != std::string::npos)
+				|| (!hardwareid.empty() && hardwareid.find_first_not_of("0123456789") != std::string::npos)
+				|| (!planID.empty() && planID.find_first_not_of("0123456789") != std::string::npos)
+				|| (!floorID.empty() && floorID.find_first_not_of("0123456789") != std::string::npos))
+			{
+				return;
+			}
+
+			std::string szOrderBy;
 			std::string szQuery;
 			bool isAlpha = true;
 			const std::string orderBy = order;
 			for (char i : orderBy)
 			{
-				if (!isalpha(i))
+				if (!isalpha(static_cast<unsigned char>(i)))
 				{
 					isAlpha = false;
 				}
 			}
 			if (order.empty() || (!isAlpha))
 			{
-				strcpy(szOrderBy, "A.[Order],A.LastUpdate DESC");
+				szOrderBy = "A.[Order],A.LastUpdate DESC";
 			}
 			else
 			{
-				sprintf(szOrderBy, "A.[Order],A.%s ASC", order.c_str());
+				szOrderBy = "A.[Order],A." + order + " ASC";
 			}
 
 			unsigned char tempsign = m_sql.m_tempsign[0];
@@ -1487,8 +1684,9 @@ namespace http
 						" A.LastLevel, A.CustomImage, A.StrParam1, A.StrParam2,"
 						" A.Protected, IFNULL(B.XOffset,0), IFNULL(B.YOffset,0), IFNULL(B.PlanID,0), A.Description,"
 						" A.Options, A.Color, A.Icon "
-						"FROM DeviceStatus A LEFT OUTER JOIN DeviceToPlansMap as B ON (B.DeviceRowID==a.ID) "
-						"WHERE (A.ID IN (%q))",
+						"FROM DeviceStatus A LEFT OUTER JOIN DeviceToPlansMap as B ON (B.DeviceRowID==a.ID) AND (B.DevSceneType==0) "
+						"WHERE (A.ID IN (%q))"
+						" ORDER BY A.ID",
 						rowid.c_str());
 				}
 				else if ((!planID.empty()) && (planID != "0"))
@@ -1543,10 +1741,10 @@ namespace http
 					}
 
 					if (order.empty() || (!isAlpha))
-						strcpy(szOrderBy, "A.[Order],A.LastUpdate DESC");
+						szOrderBy = "A.[Order],A.LastUpdate DESC";
 					else
 					{
-						sprintf(szOrderBy, "A.[Order],A.%s ASC", order.c_str());
+						szOrderBy = "A.[Order],A." + order + " ASC";
 					}
 					//_log.Log(LOG_STATUS, "Getting all devices: order by %s", szOrderBy);
 					if (!hardwareid.empty())
@@ -1592,19 +1790,26 @@ namespace http
 				if (!rowid.empty())
 				{
 					//_log.Log(LOG_STATUS, "Getting device with id: %s for user %lu", rowid.c_str(), m_users[iUser].ID);
+					// Devices asked for by idx include those of the Energy Dashboard, so its pages work for every user
+					std::string szEnergyIdxs;
+					for (const uint64_t idx : GetEnergyDashboardDeviceIdxs())
+						szEnergyIdxs += (szEnergyIdxs.empty() ? "" : ",") + std::to_string(idx);
 					result = m_sql.safe_query("SELECT A.ID, A.DeviceID, A.Unit, A.Name, A.Used,"
 						" A.Type, A.SubType, A.SignalLevel, A.BatteryLevel,"
-						" A.nValue, A.sValue, A.LastUpdate, B.Favorite,"
+						" A.nValue, A.sValue, A.LastUpdate, IFNULL(B.Favorite,0),"
 						" A.SwitchType, A.HardwareID, A.AddjValue,"
 						" A.AddjMulti, A.AddjValue2, A.AddjMulti2,"
 						" A.LastLevel, A.CustomImage, A.StrParam1,"
-						" A.StrParam2, A.Protected, 0 as XOffset,"
-						" 0 as YOffset, 0 as PlanID, A.Description,"
+						" A.StrParam2, A.Protected, IFNULL(C.XOffset,0),"
+						" IFNULL(C.YOffset,0), IFNULL(C.PlanID,0), A.Description,"
 						" A.Options, A.Color, A.Icon "
-						"FROM DeviceStatus as A, SharedDevices as B "
-						"WHERE (B.DeviceRowID==a.ID)"
-						" AND (B.SharedUserID==%lu) AND (A.ID IN (%q))",
-						m_users[iUser].ID, rowid.c_str());
+						"FROM DeviceStatus as A "
+						"LEFT OUTER JOIN SharedDevices as B ON (B.DeviceRowID==A.ID) AND (B.SharedUserID==%lu) "
+						"LEFT OUTER JOIN DeviceToPlansMap as C ON (C.DeviceRowID==A.ID) AND (C.DevSceneType==0) "
+						"WHERE (A.ID IN (%q))"
+						" AND ((B.DeviceRowID IS NOT NULL) OR (A.ID IN (%q)))"
+						" ORDER BY A.ID",
+						m_users[iUser].ID, rowid.c_str(), szEnergyIdxs.c_str());
 				}
 				else if ((!planID.empty()) && (planID != "0"))
 					result = m_sql.safe_query("SELECT A.ID, A.DeviceID, A.Unit, A.Name, A.Used,"
@@ -1661,11 +1866,11 @@ namespace http
 
 					if (order.empty() || (!isAlpha))
 					{
-						strcpy(szOrderBy, "B.[Order],A.LastUpdate DESC");
+						szOrderBy = "B.[Order],A.LastUpdate DESC";
 					}
 					else
 					{
-						sprintf(szOrderBy, "B.[Order],A.%s ASC", order.c_str());
+						szOrderBy = "B.[Order],A." + order + " ASC";
 					}
 					// _log.Log(LOG_STATUS, "Getting all devices for user %lu", m_users[iUser].ID);
 					szQuery = ("SELECT A.ID, A.DeviceID, A.Unit, A.Name, A.Used,"
@@ -2347,6 +2552,8 @@ namespace http
 								lstatus = "Invalid?";
 							}
 						}
+						if ((switchtype == STYPE_Contact) || (switchtype == STYPE_DoorContact))
+							root["result"][ii]["ShowStatusText"] = (options.count("ShowStatusText") && options.at("ShowStatusText") == "0") ? "0" : "1";
 						root["result"][ii]["Data"] = lstatus;
 					}
 					else if (dType == pTypeSecurity1)
@@ -2555,16 +2762,20 @@ namespace http
 								root["result"][ii]["DewPoint"] = dewpoint;
 								sprintf(szData, "%.1f %c (%.1f %c) / %d%%", temp, tempsign, tempSetPoint, tempsign, humidity);
 							}
-							else if (dSubType == sTypeThermostat6TempBaro && strarray.size() >= 4)
+							else if (dSubType == sTypeThermostat6TempBaro && strarray.size() >= 3)
 							{
+								// The forecast is optional: udevice stores temp;setpoint;baro
 								float barometer = static_cast<float>(atof(strarray[2].c_str()));
-								int forecast = atoi(strarray[3].c_str());
 								root["result"][ii]["Barometer"] = barometer;
-								root["result"][ii]["Forecast"] = forecast;
-								root["result"][ii]["ForecastStr"] = RFX_WSForecast_Desc(forecast);
+								if (strarray.size() >= 4)
+								{
+									int forecast = atoi(strarray[3].c_str());
+									root["result"][ii]["Forecast"] = forecast;
+									root["result"][ii]["ForecastStr"] = RFX_WSForecast_Desc(forecast);
+								}
 								sprintf(szData, "%.1f %c (%.1f %c), %.1f hPa", temp, tempsign, tempSetPoint, tempsign, barometer);
 							}
-							else if (dSubType == sTypeThermostat6TempHumBaro && strarray.size() >= 6)
+							else if (dSubType == sTypeThermostat6TempHumBaro && strarray.size() >= 5)
 							{
 								int humidity = atoi(strarray[2].c_str());
 								root["result"][ii]["Humidity"] = humidity;
@@ -2574,11 +2785,15 @@ namespace http
 								double dewpoint = ConvertTemperature(CalculateDewPoint(temp, humidity), tempsign);
 								root["result"][ii]["DewPoint"] = dewpoint;
 
+								// The forecast is optional: udevice stores temp;setpoint;hum;hum_status;baro
 								float barometer = static_cast<float>(atof(strarray[4].c_str()));
-								int forecast = atoi(strarray[5].c_str());
 								root["result"][ii]["Barometer"] = barometer;
-								root["result"][ii]["Forecast"] = forecast;
-								root["result"][ii]["ForecastStr"] = RFX_WSForecast_Desc(forecast);
+								if (strarray.size() >= 6)
+								{
+									int forecast = atoi(strarray[5].c_str());
+									root["result"][ii]["Forecast"] = forecast;
+									root["result"][ii]["ForecastStr"] = RFX_WSForecast_Desc(forecast);
+								}
 								sprintf(szData, "%.1f %c (%.1f %c), %d%%, %.1f hPa", temp, tempsign, tempSetPoint, tempsign, humidity, barometer);
 							}
 							else
@@ -2928,22 +3143,32 @@ namespace http
 						result2 = m_sql.safe_query("SELECT Value FROM Meter WHERE (DeviceRowID='%q' AND Date>='%q') ORDER BY Date LIMIT 1", sd[0].c_str(), szDate);
 						if (!result2.empty())
 						{
-							std::vector<std::string> sd2 = result2[0];
-							if (sd2[0].empty())
+							// A malformed stored value or sValue must not drop the whole device from the list (it could
+							// then only be recovered through the API); log it and show 0 for today instead. Validate with
+							// the same conversion the computation uses, so a value is_number() accepts but std::stoll
+							// rejects (for example " ", "-", "." or an out-of-range number) does not throw and drop it.
+							bool bValidToday = !result2[0][0].empty() && is_number(result2[0][0]) && is_number(sValue);
+							if (bValidToday)
 							{
-								_log.Log(LOG_ERROR, "Empty Value in Meter table for device idx: '%s'", sd[0].c_str());
-								continue;
+								try
+								{
+									(void)std::stoll(result2[0][0]);
+									(void)std::stoll(sValue);
+								}
+								catch (const std::exception&)
+								{
+									bValidToday = false;
+								}
 							}
-							if (!is_number(sValue))
+							if (!bValidToday)
 							{
 								_log.Log(LOG_ERROR, "Invalid Number sValue: '%s' for device idx: '%s'", sValue.c_str(), sd[0].c_str());
-								continue;
+								result2.clear();
 							}
-							if (!is_number(sd2[0]))
-							{
-								_log.Log(LOG_ERROR, "Invalid Number value: '%s' for device idx: '%s'", sd2[0].c_str(), sd[0].c_str());
-								continue;
-							}
+						}
+						if (!result2.empty())
+						{
+							std::vector<std::string> sd2 = result2[0];
 							int64_t total_first = std::stoll(sd2[0]);
 							int64_t total_last = std::stoll(sValue);
 							int64_t total_real = total_last - total_first;
@@ -3471,7 +3696,10 @@ namespace http
 							result2 = m_sql.safe_query("SELECT Value FROM Meter WHERE (DeviceRowID='%q' AND Date>='%q') ORDER BY Date LIMIT 1", sd[0].c_str(), szDate);
 							if (!result2.empty())
 							{
-								float divider = m_sql.GetCounterDivider(int(metertype), int(dType), float(AddjValue2));
+								// The current total above is always Wh -> kWh, and the Meter table holds the same Wh
+								// (x100 for ENERGY and POWER), so the start of the day is scaled the same way. The
+								// RFXMeter/counter divider of the settings does not apply to these devices.
+								const double divider = ((dType == pTypeENERGY) || (dType == pTypePOWER)) ? 100000.0 : 1000.0;
 
 								std::vector<std::string> sd2 = result2[0];
 								double minimum = atof(sd2[0].c_str()) / divider;
@@ -3930,24 +4158,33 @@ namespace http
 							result2 = m_sql.safe_query("SELECT Value FROM Meter WHERE (DeviceRowID='%q' AND Date>='%q') ORDER BY Date LIMIT 1", sd[0].c_str(), szDate);
 							if (!result2.empty())
 							{
-								std::vector<std::string> sd2 = result2[0];
-
-								if (sd2[0].empty())
+								// A malformed stored value or sValue must not drop the whole device from the list (it
+								// could then only be recovered through the API); log it and show 0 for today instead.
+								// Validate with the same conversion the computation uses, so a value is_number()
+								// accepts but std::stoll rejects (for example " ", "-", "." or an out-of-range number)
+								// does not throw and drop it.
+								bool bValidToday = !result2[0][0].empty() && is_number(result2[0][0]) && is_number(sValue);
+								if (bValidToday)
 								{
-									_log.Log(LOG_ERROR, "Empty Value in Meter table for device idx: '%s'", sd[0].c_str());
-									continue;
+									try
+									{
+										(void)std::stoll(result2[0][0]);
+										(void)std::stoll(sValue);
+									}
+									catch (const std::exception&)
+									{
+										bValidToday = false;
+									}
 								}
-								if (!is_number(sValue))
+								if (!bValidToday)
 								{
 									_log.Log(LOG_ERROR, "Invalid Number sValue: '%s' for device idx: '%s'", sValue.c_str(), sd[0].c_str());
-									continue;
+									result2.clear();
 								}
-								if (!is_number(sd2[0]))
-								{
-									_log.Log(LOG_ERROR, "Invalid Number value: '%s' for device idx: '%s'", sd2[0].c_str(), sd[0].c_str());
-									continue;
-								}
-
+							}
+							if (!result2.empty())
+							{
+								std::vector<std::string> sd2 = result2[0];
 								int64_t total_first = std::stoll(sd2[0]);
 								int64_t total_last = std::stoll(sValue);
 								int64_t total_real = total_last - total_first;
@@ -4265,8 +4502,10 @@ namespace http
 		{
 			std::string queryString;
 			queryString.append("SELECT strftime('%Y', Date) as y,");
-			if ((sgroupby == "month") || (sgroupby == "year"))
+			if (sgroupby == "month")
 				queryString.append("strftime('%m', Date) as m");
+			else if (sgroupby == "year")
+				queryString.append("'' as m"); //one row per year, the value stays in the third column
 			else if (sgroupby == "quarter")
 				queryString.append("case when cast(strftime('%m', Date) as integer) between 1 and 3 then 'Q1' when cast(strftime('%m', Date) as integer) between 4 and 6 then 'Q2' when cast(strftime('%m', Date) as integer) between 7 and 9 then 'Q3' else 'Q4' end as Q");
 
@@ -4287,11 +4526,12 @@ namespace http
 			queryString.append(" as s FROM " + dbasetable + " WHERE DeviceRowID == " + std::to_string(deviceidx));
 			if (dfield == "Barometer")
 				queryString.append(" AND " + dfield + " > 0");
-			queryString.append(" GROUP BY strftime('%Y', Date), ");
-			if ((sgroupby == "month") || (sgroupby == "year"))
-				queryString.append("strftime('%m', Date)");
+			queryString.append(" GROUP BY strftime('%Y', Date)");
+			if (sgroupby == "month")
+				queryString.append(", strftime('%m', Date)");
 			else if (sgroupby == "quarter")
-				queryString.append("case when cast(strftime('%m', Date) as integer) between 1 and 3 then 'Q1' when cast(strftime('%m', Date) as integer) between 4 and 6 then 'Q2' when cast(strftime('%m', Date) as integer) between 7 and 9 then 'Q3' else 'Q4' end");
+				queryString.append(", case when cast(strftime('%m', Date) as integer) between 1 and 3 then 'Q1' when cast(strftime('%m', Date) as integer) between 4 and 6 then 'Q2' when cast(strftime('%m', Date) as integer) between 7 and 9 then 'Q3' else 'Q4' end");
+			queryString.append(" ORDER BY 1, 2"); //the trend compares with the previous year
 			auto result = m_sql.unsafe_query(queryString.c_str());
 
 			int firstYearCounting = 0;
@@ -4443,15 +4683,12 @@ namespace http
 			if (!result.empty())
 			{
 				int firstYearCounting = 0;
-				double yearSumPrevious[12];
-				int yearPrevious[12];
+				double yearSumPrevious[12] = { 0 };
+				int yearPrevious[12] = { 0 };
 				for (const auto& sd : result)
 				{
 					const int year = atoi(sd[0].c_str());
 					const double fsum = atof(sd[1].c_str());
-
-					if ((!bUseValuesOrCounter) && (fsum > 20000000))
-						continue;
 
 					const int previousIndex = sgroupby == "year" ? 0 : sgroupby == "quarter" ? sd[2][1] - '0' - 1 : atoi(sd[2].c_str()) - 1;
 					const double* sumPrevious = year - 1 != yearPrevious[previousIndex] ? NULL : &yearSumPrevious[previousIndex];
@@ -4864,40 +5101,45 @@ namespace http
 			}
 		}
 
+		/// The directory of the database, with a trailing separator
+		static std::string GetDatabaseFolder()
+		{
+			const std::string &name = m_sql.GetDatabaseName();
+			const size_t pos = name.find_last_of("/\\");
+			return (pos == std::string::npos) ? std::string("./") : name.substr(0, pos + 1);
+		}
+
 		void CWebServer::RestoreDatabase(WebEmSession& session, const request& req, std::string& redirect_uri)
 		{
-			redirect_uri = "/index.html";
 			if (session.rights != 2)
 			{
 				session.reply_status = reply::forbidden;
 				return; // Only admin user allowed
 			}
 
-			std::string dbasefile = request::findValue(&req, "dbasefile");
-			if (dbasefile.empty())
+			// A value that does not start with '/' is sent back as the response body,
+			// so the page can tell a failed restore from a successful one.
+			const std::string resultOK = R"({"status":"OK","title":"RestoreDatabase"})";
+			const std::string resultError = R"({"status":"ERR","title":"RestoreDatabase"})";
+			redirect_uri = resultError;
+
+			// Write the uploaded file next to the database, the restore works from disk.
+			// A large upload is already on disk, a small one is still in memory.
+			const std::string tempPath = GetDatabaseFolder() + "restore.db";
+			if (!req.save_upload("dbasefile", tempPath))
 			{
+				// A truncated file could still pass validation, so never restore it
+				_log.Log(LOG_ERROR, "Restore Database: No database file received, or it could not be written (disk full?)");
+				std::remove(tempPath.c_str());
 				return;
 			}
 
-			// Write the uploaded content to a temp file immediately so the in-memory
-			// string can be released before we invoke the restore, reducing peak RAM usage.
-#ifdef WIN32
-			std::string tempPath = szUserDataFolder + "restore.db";
-#else
-			std::string tempPath = "/tmp/restore.db";
-#endif
+			// Refuse a file that cannot be restored before anything is stopped
+			if (!m_sql.IsRestorableDatabase(tempPath))
 			{
-				std::ofstream outfile(tempPath, std::ios::binary | std::ios::trunc);
-				if (!outfile.is_open())
-				{
-					_log.Log(LOG_ERROR, "Restore Database: Could not write temp file!");
-					return;
-				}
-				outfile.write(dbasefile.data(), static_cast<std::streamsize>(dbasefile.size()));
+				std::remove(tempPath.c_str());
+				return;
 			}
-			// Release the in-memory copy of the uploaded file before the restore runs
-			dbasefile.clear();
-			dbasefile.shrink_to_fit();
 
 			m_mainworker.StopDomoticzHardware();
 			// Pass false to preserve the Python event sub-interpreter.
@@ -4906,9 +5148,27 @@ namespace http
 			m_mainworker.m_eventsystem.StopEventSystem(false);
 			m_mainworker.m_notificationsystem.Stop();
 
-			bool bOK = m_sql.RestoreDatabaseFromFile(tempPath);
+			// Hardware and event system are stopped now, so nothing may skip the restart below
+			bool bOK = false;
+			try
+			{
+				bOK = m_sql.RestoreDatabaseFromFile(tempPath);
+			}
+			catch (const std::exception& e)
+			{
+				_log.Log(LOG_ERROR, "Restore Database: Exception: %s", e.what());
+			}
+			catch (...)
+			{
+				_log.Log(LOG_ERROR, "Restore Database: Unknown exception!");
+			}
 
 			std::remove(tempPath.c_str());
+
+			// The users, passwords and trusted networks of the restored database
+			// apply from now on, not the ones read at startup
+			if (bOK)
+				m_webservers.ReloadSecuritySettings();
 
 			if (!bOK)
 				_log.Log(LOG_ERROR, "Restore Database: Restore failed, restarting hardware with existing database");
@@ -4927,6 +5187,9 @@ namespace http
 			m_mainworker.m_eventsystem.SetEnabled(m_sql.m_bEnableEventSystem);
 			m_mainworker.m_eventsystem.StartEventSystem();
 			m_mainworker.m_notificationsystem.Notify(Notification::DZ_START, Notification::STATUS_INFO);
+
+			if (bOK)
+				redirect_uri = resultOK;
 		}
 
 		/**

@@ -123,6 +123,7 @@
 #include "../hardware/DenkoviTCPDevices.h"
 #include "../hardware/AccuWeather.h"
 #include "../hardware/BleBox.h"
+#include "../hardware/Shelly.h"
 #include "../hardware/Ec3kMeterTCP.h"
 #include "../hardware/OpenWeatherMap.h"
 #include "../hardware/Daikin.h"
@@ -148,6 +149,7 @@
 #include "../hardware/EnphaseAPI.h"
 #include "../hardware/eHouseTCP.h"
 #include "../hardware/EcoCompteur.h"
+
 #include "../hardware/Honeywell.h"
 #include "../hardware/TTNMQTT.h"
 #include "../hardware/Buienradar.h"
@@ -181,6 +183,9 @@
 #include "mainstructs.h"
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
+
+// Verified when the user has asked for that in the settings
+static const HTTPClient::CloudHosts s_CloudHosts{ "domoticz.com" };
 
 #ifdef _DEBUG
 //#define PARSE_RFXCOM_DEVICE_LOG
@@ -565,6 +570,8 @@ bool MainWorker::GetSunSettings()
 void MainWorker::SetWebserverSettings(const http::server::server_settings& settings)
 {
 	m_webserver_settings.set(settings);
+	// set() copies only the address-related fields
+	m_webserver_settings.ws_pong_timeout = settings.ws_pong_timeout;
 }
 
 void MainWorker::SetIamserverSettings(const iamserver::iam_settings& iamsettings)
@@ -591,6 +598,8 @@ std::string MainWorker::GetSecureWebserverPort()
 void MainWorker::SetSecureWebserverSettings(const http::server::ssl_server_settings& ssl_settings)
 {
 	m_secure_webserver_settings.set(ssl_settings);
+	// set() copies only the address and certificate fields
+	m_secure_webserver_settings.ws_pong_timeout = ssl_settings.ws_pong_timeout;
 }
 #endif
 
@@ -915,7 +924,7 @@ bool MainWorker::AddHardwareFromParams(
 		pHardware = new CAccuWeather(ID, Username, Password);
 		break;
 	case HTYPE_SolarEdgeAPI:
-		pHardware = new SolarEdgeAPI(ID, Username, Password, Extra, Mode1);
+		pHardware = new SolarEdgeAPI(ID, Username, Password, Extra, Mode1, Mode2);
 		break;
 	case HTYPE_Netatmo:
 		pHardware = new CNetatmo(ID, Username, Password);
@@ -1022,7 +1031,7 @@ bool MainWorker::AddHardwareFromParams(
 		pHardware = new DomoticzInternal(ID);
 		break;
 	case HTYPE_OpenWebNetTCP:
-		pHardware = new COpenWebNetTCP(ID, Address, Port, Password, Mode1, Mode2);
+		pHardware = new COpenWebNetTCP(ID, Address, Port, Password, Mode1, Mode2, Mode3);
 		break;
 	case HTYPE_BleBox:
 		pHardware = new BleBox(ID, Mode1, Mode2);
@@ -1115,6 +1124,21 @@ bool MainWorker::AddHardwareFromParams(
 		}
 		break;
 
+	case HTYPE_Shelly:
+		{
+			// Optional Gen1 CoIoT push, kept in existing columns: Port = UDP listen port (0 = off, REST polling only),
+			// Address = this host as the Shelly devices see it (empty = devices are not configured), Mode2 = update
+			// period in seconds, Mode3 = port written to the device when it differs from the listen port (0 = same).
+			ShellyCoiotOptions coiot;
+			coiot.enabled = (Port != 0);
+			coiot.listenPort = Port;
+			coiot.peerHost = Address;
+			coiot.peerPort = (Mode3 > 0 && Mode3 <= 65535) ? Mode3 : 0;
+			coiot.updatePeriodSec = ShellyClampCoiotPeriod(Mode2);
+			pHardware = new CShelly(ID, Username, Password, Mode1, coiot);
+		}
+		break;
+
 	}
 
 	if (pHardware)
@@ -1154,10 +1178,8 @@ bool MainWorker::Start()
 	GetSunSettings();
 	GetAvailableWebThemes();
 #ifdef ENABLE_PYTHON
-	if (m_sql.m_bEnableEventSystem)
-	{
-		m_pluginsystem.StartPluginSystem();
-	}
+	// Python plugins do not depend on the event system setting, always start the plugin system
+	m_pluginsystem.StartPluginSystem();
 #endif
 	AddAllDomoticzHardware();
 	m_fibaropush.Start();
@@ -1196,6 +1218,9 @@ bool MainWorker::Start()
 	{
 		m_webservers.SetAllowPlainBasicAuth(static_cast<bool>(nValue));
 	}
+	nValue = 0;
+	m_sql.GetPreferencesVar("VerifyCloudCertificates", nValue);
+	HTTPClient::SetVerifyCloudHosts(nValue != 0);
 	std::string sValue;
 	if (m_sql.GetPreferencesVar("WebTheme", sValue))
 	{
@@ -9878,7 +9903,7 @@ void MainWorker::decode_RFXMeter(const CDomoticzHardwareBase* pHardware, const t
 			sprintf(szTmp, "ID            = %d", (pResponse->RFXMETER.id1 * 256) + pResponse->RFXMETER.id2);
 			WriteMessage(szTmp);
 			counter = (((pResponse->RFXMETER.count2 & 0x3F) << 16) + (pResponse->RFXMETER.count3 << 8) + pResponse->RFXMETER.count4) / 1000;
-			sprintf(szTmp, "Calibrate cnt = %lu msec", counter);
+			sprintf(szTmp, "Calibrate cnt = %u msec", counter);
 			WriteMessage(szTmp);
 
 			sprintf(szTmp, "RFXPwr        = %.3f kW", 1.0F / (float(16 * counter) / (3600000.0F / 62.5F)));
@@ -10461,6 +10486,9 @@ void MainWorker::decode_General(const CDomoticzHardwareBase* pHardware, const tR
 		DevRowIdx = m_sql.UpdateValue(pHardware->m_HwdID, 0, ID.c_str(), Unit, devType, subType, SignalLevel, BatteryLevel, cmnd, szTmp, procResult.DeviceName, true, procResult.Username.c_str());
 		if (DevRowIdx == (uint64_t)-1)
 			return;
+		//The notification check below needs the calibrated value the device now shows
+		std::string sCalibrated = m_sql.GetCalibratedValue(pHardware->m_HwdID, ID.c_str(), Unit, devType, subType, szTmp);
+		snprintf(szTmp, sizeof(szTmp), "%s", sCalibrated.c_str());
 	}
 	else if (subType == sTypeCurrent)
 	{
@@ -11987,6 +12015,17 @@ MainWorker::eSwitchLightReturnCode MainWorker::SwitchLightInt(const std::vector<
 			}
 		}
 
+		// A color alone would switch off a Shelly light without a stored brightness: use the one it reported, else full
+		// "On" with a color is turned into a "Set Color" further on
+		if ((pHardware->HwdType == HTYPE_Shelly) && (level == 0) && ((switchcmd == "Set Color") || ((switchcmd == "On") && (color.mode != ColorModeNone))))
+		{
+			const auto reported = m_sql.safe_query(
+				"SELECT sValue FROM DeviceStatus WHERE (HardwareID=%d AND DeviceID='%q' AND Unit=%d AND Type=%d AND SubType=%d)", HardwareID, sd[1].c_str(), Unit, int(dType), int(dSubType));
+			level = reported.empty() ? 0 : atoi(reported[0][0].c_str());
+			if (level <= 0)
+				level = 100;
+		}
+
 		//level here is from 0-100, convert it to device range
 		if ((maxDimLevel != 0) && (switchtype != STYPE_Selector))
 		{
@@ -13413,12 +13452,16 @@ bool MainWorker::SetSetPointEvo(const std::string& idx, const float TempValue, c
 
 		//Pass across the current controller mode if we're going to update as per the hw device
 		result = m_sql.safe_query(
-			"SELECT Name,DeviceID,nValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0)",
+			"SELECT Name,DeviceID,nValue,Type,sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (Unit==0)",
 			HardwareID);
 		if (!result.empty())
 		{
 			sd = result[0];
-			tsen.controllermode = atoi(sd[2].c_str());
+			// The controller as a selector switch has ten times the mode as its level
+			if (atoi(sd[3].c_str()) == pTypeGeneralSwitch)
+				tsen.controllermode = atoi(sd[4].c_str()) / 10;
+			else
+				tsen.controllermode = atoi(sd[2].c_str());
 		}
 		//the latency on the scripted solution is quite bad so it's good to see the update happening...ideally this would go to an 'updating' status (also useful to update database if we ever use this as a pure virtual device)
 		PushAndWaitRxMessage(pHardware, (const uint8_t*)&tsen, nullptr, -1, nullptr);
@@ -13607,7 +13650,7 @@ bool MainWorker::SetSetPointInt(const std::vector<std::string>& sd, const float 
 		else if (pHardware->HwdType == HTYPE_OpenWebNetTCP)
 		{
 			COpenWebNetTCP* pGateway = dynamic_cast<COpenWebNetTCP*>(pHardware);
-			ret = pGateway->SetSetpoint(ID, TempValue);
+			ret = pGateway->SetSetpoint(ID, pGateway->UsesDimension7Heating() ? temp_celsius : TempValue);
 		}
 		else if (pHardware->HwdType == HTYPE_MQTTAutoDiscovery)
 		{
@@ -13622,7 +13665,9 @@ bool MainWorker::SetSetPointInt(const std::vector<std::string>& sd, const float 
 		else if (pHardware->HwdType == HTYPE_Matter)
 		{
 			CMatter* pGateway = dynamic_cast<CMatter*>(pHardware);
-			pGateway->SetSetpoint(ID4, TempValue);
+			// Matter setpoint id is carried in two bytes: ID3 = high (bridged node), ID4 = low. A node-level
+			// device has ID3 = 0, so this is just the node number; a bridged device is nodeId*256+endpointId.
+			pGateway->SetSetpoint((ID3 << 8) | ID4, TempValue);
 		}
 	}
 	else
@@ -14332,6 +14377,18 @@ void MainWorker::HeartbeatRemove(const std::string& component)
 	}
 }
 
+void MainWorker::HeartbeatReset()
+{
+	std::lock_guard<std::mutex> l(m_heartbeatmutex);
+	time_t now;
+	mytime(&now);
+	m_LastHeartbeat = now;
+	for (auto& heartbeat : m_componentheartbeats)
+	{
+		heartbeat.second.first = now;
+	}
+}
+
 void MainWorker::HeartbeatCheck()
 {
 	std::lock_guard<std::mutex> l(m_heartbeatmutex);
@@ -14342,8 +14399,20 @@ void MainWorker::HeartbeatCheck()
 	time_t now;
 	mytime(&now);
 
-	for (const auto& heartbeat : m_componentheartbeats)
+	// This runs every few seconds; a much larger gap means the whole process was suspended
+	// (system sleep), so every heartbeat is stale and checking them would only report hangs
+	// that never happened
+	static time_t lastCheck = now;
+	bool bResumed = (difftime(now, lastCheck) > 60);
+	lastCheck = now;
+
+	for (auto& heartbeat : m_componentheartbeats)
 	{
+		if (bResumed)
+		{
+			heartbeat.second.first = now;
+			continue;
+		}
 		double diff = difftime(now, heartbeat.second.first);
 		if (diff > 60)
 		{
@@ -14365,6 +14434,8 @@ void MainWorker::HeartbeatCheck()
 			*/
 		}
 	}
+	if (bResumed)
+		return; // the hardware threads refresh their own heartbeats within seconds
 
 	//Check hardware heartbeats
 	for (const auto& pHardware : m_hardwaredevices)
@@ -14908,7 +14979,7 @@ void MainWorker::HandleHourPrice()
 							float AddjValue2 = std::stof(result[0][5]);
 							if (AddjValue2 == 0)
 								AddjValue2 = 1;
-							fHourPriceG = static_cast<float>(atof(strarray[1].c_str())) / AddjValue2;
+							fHourPriceE = static_cast<float>(atof(strarray[1].c_str())) / AddjValue2;
 						}
 					}
 				}

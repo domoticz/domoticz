@@ -13,7 +13,7 @@ define([
         category:    'Custom Content',
         defaultW:    4,
         defaultH:    3,
-        minW:        2,
+        minW:        1,
         minH:        2,
         maxW:        12,
         maxH:        12,
@@ -38,6 +38,12 @@ define([
                 label:   'Allow backend API access (\u26a0 trusted content only)',
                 help:    'Grants scripts access to the Domoticz API (json.htm). Only enable for HTML you wrote yourself.',
                 default: false
+            },
+            {
+                key:     'showBackground',
+                type:    'boolean',
+                label:   'Show panel background',
+                default: true
             }
         ]
     });

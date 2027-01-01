@@ -1,6 +1,6 @@
-define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], function (app) {
+define(['app', 'widgets/dzBar', 'widgets/dzRoomPlanEditor', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], function (app) {
 
-    app.factory('utilityEditService', ['dzBarService', 'dzIconPickerService', function (dzBarService, dzIconPickerService) {
+    app.factory('utilityEditService', ['dzBarService', 'dzIconPickerService', 'dzRoomPlanEditor', function (dzBarService, dzIconPickerService, dzRoomPlanEditor) {
 
         function mountIconPicker(dialogId, device) {
             var $select = $(dialogId + ' #combosensoricon').first();
@@ -48,6 +48,11 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
             }
             $iconRow.toggle(showIcon);
             if (!isText) {
+                // Voltage sensors can be calibrated with an offset, like temperature sensors
+                var showAdjustment = (device.SubType === 'Voltage');
+                $(dialogId + ' #adjustmentrow').toggle(showAdjustment);
+                $(dialogId + ' #adjustment').val(showAdjustment ? (device.AddjValue || 0) : '');
+                $(dialogId).data('dzShowAdjustment', showAdjustment);
                 $(dialogId).data('dzShowIcon', showIcon).data('dzShowBar', showBar);
                 var $utilForm = $(dialogId + ' form');
                 $utilForm.find('.dz-bar-btn').remove();
@@ -60,6 +65,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                     dzBarService.setColorJson('');
                 }
             }
+            dzRoomPlanEditor.attach($(dialogId + ' form'), device.idx);
             $(dialogId).i18n().dialog('open');
         }
 
@@ -85,6 +91,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
             $form.find('.dz-bar-btn').remove();
             dzBarService.setColorJson(device.Color || '');
             dzBarService.attachBarButton($form, device.idx, device.Name);
+            dzRoomPlanEditor.attach($(dialogId + ' form'), device.idx);
             $(dialogId).i18n().dialog('open');
         }
 
@@ -130,6 +137,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
             $form.find('.dz-bar-btn').remove();
             dzBarService.setColorJson(device.Color || '');
             dzBarService.attachBarButton($form, device.idx, device.Name);
+            dzRoomPlanEditor.attach($(dialogId + ' form'), device.idx);
             $(dialogId).i18n().dialog('open');
         }
 
@@ -151,6 +159,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                 $setpointForm.find('.dz-bar-btn').remove();
                 dzBarService.setColorJson(device.Color || '');
                 dzBarService.attachBarButton($setpointForm, device.idx, device.Name);
+                dzRoomPlanEditor.attach($setpointForm, device.idx);
                 $("#dialog-editsetpointdevice").i18n().dialog("open");
             });
         }
@@ -170,6 +179,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                     $("#dialog-editthermostatclockdevice #clockhour").val(sarray[1]);
                     $("#dialog-editthermostatclockdevice #clockminute").val(sarray[2]);
                     mountIconPicker('#dialog-editthermostatclockdevice', device);
+                    dzRoomPlanEditor.attach($("#dialog-editthermostatclockdevice form"), device.idx);
                     $("#dialog-editthermostatclockdevice").i18n().dialog("open");
                 } else {
                     // Thermostat Mode or Thermostat Fan Mode — both use the same dialog
@@ -204,6 +214,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                         }
                     });
                     $("#dialog-editthermostatmode #combomode").val(parseInt(device.Mode));
+                    dzRoomPlanEditor.attach($("#dialog-editthermostatmode form"), device.idx);
                     $("#dialog-editthermostatmode").i18n().dialog("open");
                 }
             });
@@ -252,6 +263,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
             scope: {
                 device: '<',
                 dashboardType: '<',
+                compact: '<',
                 viewMode: '@',
                 onUpdate: '&'
             },
@@ -271,14 +283,20 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                 var ctrl = this;
                 var device = $scope.device;
 
-                function scopedDeviceHtml(data, prefix) {
+                function scopedDeviceHtml(data, prefix, keepTextLinesBesideIcon) {
                     var scopeId = prefix + String(parseInt(device.idx, 10) || 0);
-                    return $sce.trustAsHtml('<div id="' + scopeId + '">' + sanitizeHTML(data, scopeId) + '</div>');
+                    var html = sanitizeHTML(data, scopeId);
+                    if (keepTextLinesBesideIcon) {
+                        html = '<div style="overflow:auto">' + html + '</div>';
+                    }
+                    return $sce.trustAsHtml('<div id="' + scopeId + '">' + html + '</div>');
                 }
 
                 ctrl.device = device;
                 ctrl.isMobile = window.myglobals && window.myglobals.ismobile;
                 ctrl.dashboardType = $scope.dashboardType || (window.myglobals && window.myglobals.DashboardType);
+                // Read once: toggling Compact recreates this directive (ddDzDevice re-renders on the change).
+                ctrl.compact = $scope.compact;
 
                 ctrl.barNumVal = undefined;
                 ctrl.barRanges = undefined;
@@ -342,7 +360,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                     } else {
                         dataStr = device.Data || '';
                     }
-                    var m = dataStr.match(/^(-?[\d.,]+)/);
+                    var m = dataStr.match(/^(-?[\d.,]+(?:e[-+]?\d+)?)/i);
                     ctrl.barNumVal = m ? parseFloat(m[1].replace(',', '.')) : undefined;
                 }
 
@@ -444,9 +462,9 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                         }
                     } else if (ctrl.isCounter()) {
                         if ((device.SubType === 'Gas') || (device.SubType === 'RFXMeter counter') || (device.SubType === 'Counter Incremental')) {
-                            bigtext = device.CounterToday;
+                            bigtext = formatCounterText(device.CounterToday, device);
                         } else if (device.SubType === 'Managed Counter') {
-                            bigtext = device.Counter;
+                            bigtext = formatCounterText(device.Counter, device);
                         }
                     } else if (ctrl.isSetpoint()) {
                         bigtext = device.Data + ' ' + device.vunit;
@@ -464,6 +482,13 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                         } else if (typeof device.Gust !== 'undefined') {
                             bigtext += ' / ' + device.Gust + ' ' + windSign;
                         }
+                    } else if ((ctrl.isText() || ctrl.isAlert()) && ctrl.compact) {
+                        // A compact Device tile on the dynamic dashboard hides the status cell,
+                        // where a Text/Alert value normally lives, so show that value here instead.
+                        // Returns a trusted HTML holder, not a string (see updateSearchText). The id
+                        // prefix differs from getStatusText() ('dz-uw-'/'dz-ua-') to avoid a duplicate
+                        // DOM id, while still starting with it so the style.css [id^="dz-uw-"] rules apply.
+                        return scopedDeviceHtml(device.Data, ctrl.isText() ? 'dz-uw-c' : 'dz-ua-c', ctrl.isText());
                     } else if (!ctrl.isText() && !ctrl.isAlert() && typeof device.Data !== 'undefined') {
                         bigtext = device.Data;
                     }
@@ -476,7 +501,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
 
                     if (ctrl.isCounter()) {
                         if ((device.SubType === 'Gas') || (device.SubType === 'RFXMeter counter') || (device.SubType === 'Counter Incremental')) {
-                            status = device.Counter + (device.vunit ? ' ' + device.vunit : '');
+                            status = formatCounterText(device.Counter, device) + (device.vunit ? ' ' + device.vunit : '');
                         } else if (device.SubType !== 'Managed Counter') {
                             if (device.Type === 'P1 Smart Meter') {
                                 status = $.t('Today') + ': ' + device.CounterToday + ', ' + device.Counter;
@@ -493,7 +518,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                     } else if (device.SubType === 'Soil Moisture') {
                         status = device.Desc;
                     } else if (ctrl.isText()) {
-                        return scopedDeviceHtml(device.Data, 'dz-uw-');
+                        return scopedDeviceHtml(device.Data, 'dz-uw-', true);
                     } else if (ctrl.isAlert()) {
                         return scopedDeviceHtml(device.Data, 'dz-ua-');
                     } else if (typeof device.Rain !== 'undefined' && typeof device.RainRate !== 'undefined') {
@@ -530,7 +555,7 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                 ctrl.getMobileText = function () {
                     if (ctrl.isText() || ctrl.isAlert()) {
                         if (ctrl.isText()) {
-                            return scopedDeviceHtml(device.Data, 'dz-um-');
+                            return scopedDeviceHtml(device.Data, 'dz-um-', true);
                         }
                         var scopeId = 'dz-ua-' + String(parseInt(device.idx, 10) || 0);
                         var aLevel = Math.min(parseInt(device.Level) || 0, 4);
@@ -688,7 +713,10 @@ define(['app', 'widgets/dzBar', 'icons/dzIconPicker', 'icons/dzDeviceIcon'], fun
                 ctrl.searchText = '';
                 ctrl.updateSearchText = function() {
                     if (!device) return;
-                    ctrl.searchText = GenerateLiveSearchTextL(device, ctrl.getBigText());
+                    // Text/Alert values are HTML (a trusted holder in compact mode), so keep them out of
+                    // the plain-text live search, matching the non-compact path where getBigText() returns ''.
+                    var bigtext = (ctrl.isText() || ctrl.isAlert()) ? '' : ctrl.getBigText();
+                    ctrl.searchText = GenerateLiveSearchTextL(device, bigtext);
                 };
                 ctrl.updateSearchText();
 

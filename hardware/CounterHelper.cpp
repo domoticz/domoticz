@@ -4,11 +4,8 @@
 #include "DomoticzHardware.h"
 #include "../main/SQLHelper.h"
 #include "../main/Logger.h"
-#include <ctime>
-
-// Maximum time (in seconds) a pending reset confirmation remains valid.
-// If no confirming reading arrives within this window, the pending reset is discarded.
-constexpr int PENDING_RESET_TIMEOUT_SECONDS = 300;
+#include "../main/Helper.h"
+#include <algorithm>
 
 // Minimum drop (in kWh) required to treat a decrease in rTotal as a counter reset.
 // This absorbs floating-point rounding from the /1000 divisions in InitInt:
@@ -19,6 +16,12 @@ constexpr int PENDING_RESET_TIMEOUT_SECONDS = 300;
 // jitter. A tolerance of 0.1 kWh (100 Wh) absorbs all of these cases while being
 // negligible compared to any real counter reset (which goes back towards 0).
 constexpr double COUNTER_RESET_TOLERANCE_KWH = 0.1;
+
+// A device that restarts can count from zero for a while and then restore its stored total. Within this
+// time, a jump from less than half the old value straight back to it (plus this margin for what was used
+// meanwhile) is such a restore. A counter that really started again does not get there in one step.
+constexpr time_t COUNTER_RESTORE_WINDOW_SECONDS = 3600;
+constexpr double COUNTER_RESTORE_MARGIN_KWH = 1.0;
 
 CounterHelper::CounterHelper()
 {
@@ -42,6 +45,9 @@ void CounterHelper::Reset()
 	m_CounterOffset = 0;
 	m_bPendingReset = false;
 	m_pendingOffset = 0;
+	m_bCanUndoReset = false;
+	m_bSawZero = false;
+	m_previousValue = 0;
 	if (!m_bInitialized)
 		return;
 	m_sql.safe_query("UPDATE DeviceStatus SET LastLevel=0, LastUpdate='%s' WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type=%d) AND (SubType=%d)",
@@ -203,6 +209,32 @@ double CounterHelper::CheckTotalCounter(CDomoticzHardwareBase* pHardwareBase, co
 	return CheckTotalCounter(pHardwareBase, szDeviceID, Unit, mtotal, bDummyLooped);
 }
 
+bool CounterHelper::IsReset(const double mtotal) const
+{
+	if ((m_nLastCounterValue == 0) || (m_CounterOffset + mtotal >= m_nLastCounterValue - COUNTER_RESET_TOLERANCE_KWH))
+		return false;
+	if (!m_bMayDecrease)
+		return true;
+	const double previousReading = m_nLastCounterValue - m_CounterOffset;
+	// also for a short run: an air conditioner counts from 0 again at every power on
+	return (mtotal >= 0) && (mtotal < previousReading / 2);
+}
+
+double CounterHelper::PeekTotalCounter(CDomoticzHardwareBase* pHardwareBase, const std::string& szDeviceID, const uint8_t Unit, const double mtotal)
+{
+	if (pHardwareBase == nullptr)
+		return 0;
+	if (!m_bInitialized)
+		Init(pHardwareBase, szDeviceID, Unit);
+	const double rTotal = m_CounterOffset + mtotal;
+	if ((mtotal == 0) || IsReset(mtotal))
+		return m_nLastCounterValue;
+	// this is what gets stored, so a later reading may not end up below it
+	if ((rTotal > m_nLastCounterValue) || m_bMayDecrease)
+		m_nLastCounterValue = rTotal;
+	return rTotal;
+}
+
 double CounterHelper::CheckTotalCounter(const double mtotal, bool& bLooped)
 {
 	if (mtotal == 0)
@@ -213,46 +245,70 @@ double CounterHelper::CheckTotalCounter(const double mtotal, bool& bLooped)
 			_log.Log(LOG_STATUS, "CounterHelper: Device %d (%s): Received 0 reading, returning cached value (%.3f) to avoid DB corruption", m_DeviceIdx, m_DeviceName.c_str(), m_nLastCounterValue);
 		}
 */
+		m_bSawZero = m_bMayDecrease;
 		return m_nLastCounterValue; //ignore 0 readings, return last known value to avoid corrupting the DB
 	}
 
+	// A total that may go down is only reset on a clear fall, which a short run does not give. A device
+	// that sends 0 when it starts again does: a small, lower reading after that 0 is a new run.
+	if (m_bSawZero)
+	{
+		m_bSawZero = false;
+		const double previousReading = m_nLastCounterValue - m_CounterOffset;
+		if ((mtotal > 0) && (mtotal < previousReading - COUNTER_RESET_TOLERANCE_KWH)
+			&& ((mtotal <= COUNTER_RESTORE_MARGIN_KWH) || (mtotal <= previousReading / 2)))
+		{
+			m_bPendingReset = true;
+			m_pendingOffset = m_nLastCounterValue;
+		}
+	}
+
+	if (m_bCanUndoReset && (mytime(nullptr) - m_resetTime > COUNTER_RESTORE_WINDOW_SECONDS))
+		m_bCanUndoReset = false;
+	if (m_bCanUndoReset
+		&& (m_previousValue < m_valueBeforeReset / 2)
+		&& (mtotal >= m_valueBeforeReset - COUNTER_RESET_TOLERANCE_KWH)
+		&& (mtotal <= m_valueBeforeReset + COUNTER_RESTORE_MARGIN_KWH))
+	{
+		// not a reset after all: continue from the total we have, never below it
+		m_CounterOffset = std::max(m_offsetBeforeReset, m_nLastCounterValue - mtotal);
+		m_bCanUndoReset = false;
+		m_bPendingReset = false;
+		_log.Log(LOG_STATUS, "CounterHelper: Device %d (%s): counter is back at %.3f kWh, undoing the reset", m_DeviceIdx, m_DeviceName.c_str(), mtotal);
+		StoreOffset();
+	}
+	m_previousValue = mtotal;
+
 	double rTotal = m_CounterOffset + mtotal;
 
+	// A reading below the total is only a reset when the next one is below it too. No time limit: a
+	// device that restarts (firmware update) or rarely reports can take long to send that next reading.
 	if (m_bPendingReset)
 	{
 		m_bPendingReset = false;
 
-		// Check if the pending reset has expired
-		time_t now = time(nullptr);
-		bool bExpired = (now - m_pendingResetTime) > PENDING_RESET_TIMEOUT_SECONDS;
-
-		if (bExpired)
-		{
-			// Pending reset timed out, discard it and treat current reading normally
-			_log.Log(LOG_STATUS, "CounterHelper: Pending counter reset expired after %d seconds, discarding", static_cast<int>(now - m_pendingResetTime));
-		}
-		else if ((rTotal < m_nLastCounterValue - COUNTER_RESET_TOLERANCE_KWH) && (m_nLastCounterValue != 0))
+		if ((rTotal < m_nLastCounterValue - COUNTER_RESET_TOLERANCE_KWH) && (m_nLastCounterValue != 0))
 		{
 			// Counter is still below the expected value on second consecutive reading
 			// This confirms a genuine counter reset
 			bLooped = true;
+			m_offsetBeforeReset = m_CounterOffset;
+			m_valueBeforeReset = m_pendingOffset - m_CounterOffset;
+			m_bCanUndoReset = (m_valueBeforeReset >= 2 * COUNTER_RESTORE_MARGIN_KWH);
+			m_resetTime = mytime(nullptr);
 			m_CounterOffset = m_pendingOffset;
 
-			m_sql.safe_query("UPDATE DeviceStatus SET LastLevel=%lld, LastUpdate='%s' WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type=%d) AND (SubType=%d)",
-				static_cast<long long int>(m_CounterOffset * 1000.0), TimeToString(nullptr, TF_DateTime).c_str(),
-				m_HwdID, m_szID.c_str(), m_Unit,
-				m_devtype, m_subtype);
+			StoreOffset();
 
 			rTotal = m_CounterOffset + mtotal;
 		}
 		// else: counter recovered to expected value, the drop was temporary - no offset needed
 	}
-	else if ((rTotal < m_nLastCounterValue - COUNTER_RESET_TOLERANCE_KWH) && (m_nLastCounterValue != 0))
+	else if (IsReset(mtotal))
 	{
 		// Counter value decreased - potential reset, but wait for next reading to confirm
 		m_bPendingReset = true;
 		m_pendingOffset = m_nLastCounterValue;
-		m_pendingResetTime = time(nullptr);
 
 		// Return last known good value while waiting for confirmation
 		return m_nLastCounterValue;
@@ -260,4 +316,12 @@ double CounterHelper::CheckTotalCounter(const double mtotal, bool& bLooped)
 
 	m_nLastCounterValue = rTotal;
 	return rTotal;
+}
+
+void CounterHelper::StoreOffset()
+{
+	m_sql.safe_query("UPDATE DeviceStatus SET LastLevel=%lld, LastUpdate='%s' WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type=%d) AND (SubType=%d)",
+		static_cast<long long int>(m_CounterOffset * 1000.0), TimeToString(nullptr, TF_DateTime).c_str(),
+		m_HwdID, m_szID.c_str(), m_Unit,
+		m_devtype, m_subtype);
 }

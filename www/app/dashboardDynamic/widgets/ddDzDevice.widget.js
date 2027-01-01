@@ -17,11 +17,14 @@ define([
         defaultW:    3,
         defaultH:    2,
         minW:        2,
+        // A compact tile (icon, name and value only) can be half as wide: 2 of 24 columns, nearly square
+        compactMinW: 1,
         minH:        2,
         maxW:        6,
         maxH:        6,
         configSchema: [
-            { key: 'deviceIdx', type: 'device-picker', label: 'Device', required: true }
+            { key: 'deviceIdx', type: 'device-picker', label: 'Device', required: true },
+            { key: 'compact',   type: 'boolean', label: 'Compact (icon, name and value only; no selector buttons or sliders, can be made smaller)', default: false }
         ]
     });
 
@@ -90,6 +93,7 @@ define([
                     innerScope = $scope.$new(false);
                     innerScope.device        = device;
                     innerScope.dashboardType = 0;
+                    innerScope.compact       = !!(ctrl.widgetDef && ctrl.widgetDef.config && ctrl.widgetDef.config.compact);
 
                     var html;
                     if (directiveName === 'dz-scene-widget') {
@@ -98,7 +102,8 @@ define([
                     } else {
                         html = '<' + directiveName +
                                ' device="device"' +
-                               ' dashboard-type="dashboardType">' +
+                               ' dashboard-type="dashboardType"' +
+                               ' compact="compact">' +
                                '</' + directiveName + '>';
                     }
 
@@ -115,6 +120,17 @@ define([
                     },
                     function(val, old) {
                         if (val !== old) { load(); }
+                    }
+                );
+
+                // Re-render the inner widget when Compact is toggled so the value cell
+                // (which differs between compact and full mode) is rebuilt.
+                $scope.$watch(
+                    function() {
+                        return ctrl.widgetDef && ctrl.widgetDef.config && ctrl.widgetDef.config.compact;
+                    },
+                    function(val, old) {
+                        if (val !== old && ctrl.device) { renderDevice(ctrl.device); }
                     }
                 );
 

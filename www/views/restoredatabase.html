@@ -9,6 +9,20 @@
     border-color: rgba(255,200,100,0.8);
     background: rgba(255,200,100,0.08);
 }
+.restore-selected-file {
+    margin: 10px 0 0;
+    word-break: break-all;
+}
+.restore-selected-file strong {
+    color: inherit;
+}
+.restore-selected-file i {
+    color: rgba(255,200,100,0.9);
+    margin-right: 4px;
+}
+.glass-drop-zone input[type="file"] {
+    max-width: 100%;
+}
 </style>
 <div id="restorecontent">
 	<div class="glass-container">
@@ -30,6 +44,9 @@
 						<label for="dbasefile" data-i18n="Select Database File:">Select Database File:</label>
 						<input type="file" file="file" id="dbasefile" name="dbasefile" accept=".db" ng-disabled="uploading">
 						<p class="drop-hint glass-text" style="font-size:0.85em; margin-top:6px; opacity:0.7;" data-i18n="or drag and drop a .db file here">or drag and drop a .db file here</p>
+						<p class="restore-selected-file glass-text" ng-show="file">
+							<i class="fa-solid fa-database"></i> <strong>{{file.name}}</strong> <span>({{fileSize(file.size)}})</span>
+						</p>
 					</div>
 
 					<button type="submit" class="btn-modern btn-modern-warning" ng-disabled="uploading || !file" data-i18n="Upload &amp; Restore">Upload &amp; Restore</button>

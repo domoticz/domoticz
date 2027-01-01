@@ -46,10 +46,8 @@ define([
                 // API returns m³ (raw / backend-divider); widget converts to Litres (÷ 0.001 = × 1000)
                 return { unit: 'L', divider: 0.001, isP1: false, hasReturn: false };
             case SWITCH_TYPE_ENERGY_GENERATED:
-                // API already applies the energy divider (Wh → kWh), so no further division needed
-                return { unit: 'kWh', divider: 1, isP1: false, hasReturn: false };
             case SWITCH_TYPE_ENERGY_USED:
-                return { unit: 'kWh', divider: 1, isP1: false, hasReturn: false };
+                return { unit: 'kWh', dayUnit: 'Wh', divider: 1, isP1: false, hasReturn: false };
             default:
                 // Generic counter incremental / unknown
                 if (device.SubType === 'kWh' || device.Type === 'kWh') {
@@ -355,11 +353,11 @@ define([
                 // ----------------------------------------------------------------
 
                 function renderSimpleBars(container, data, cfg, info, chartType) {
+                    // Hourly energy is already in Wh. Longer ranges report kWh.
+                    var unit = chartType === 'day' && info.dayUnit ? info.dayUnit : info.unit;
                     var series = data.map(function(d) {
                         var ts  = parseDateLocal(d.d);
                         var raw = parseFloat(d.v !== undefined ? d.v : (d.v1 || 0));
-                        // Divide by info.divider: kWh devices use 1000 (Wh→kWh),
-                        // Water uses 0.001 (m³→L, i.e. multiply by 1000), Gas uses 1.
                         var val = raw / info.divider;
                         return [ts, isNaN(val) ? null : val];
                     }).filter(function(pt) { return pt[1] !== null; });
@@ -382,19 +380,19 @@ define([
                         opts.xAxis.max = nowMs;
                     }
                     opts.yAxis = {
-                        title:  { text: info.unit, style: { fontSize: '10px' } },
+                        title:  { text: unit, style: { fontSize: '10px' } },
                         labels: { style: { fontSize: '10px' } }
                     };
                     opts.tooltip = {
-                        valueSuffix:   ' ' + info.unit,
-                        valueDecimals: info.unit === 'L' ? 0 : 3,
+                        valueSuffix:   ' ' + unit,
+                        valueDecimals: unit === 'L' ? 0 : 3,
                         xDateFormat:   xFmt
                     };
                     opts.series = [{
                         // The chart title already carries the range ("Last month"); the
                         // tooltip names the series only, so a single day's value is
                         // not labelled with the whole range.
-                        name:  ctrl.deviceName || info.unit,
+                        name:  ctrl.deviceName || unit,
                         data:  series,
                         // User-configurable; defaults to the same cyan as the P1 "Usage" series
                         color: cfg.barColor || '#03befc'

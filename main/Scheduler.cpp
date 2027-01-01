@@ -64,8 +64,9 @@ void CScheduler::ReloadSchedules()
 	result = m_sql.safe_query(
 		"SELECT T1.DeviceRowID, T1.Time, T1.Type, T1.Cmd, T1.Level, T1.Days, T2.Name,"
 		" T2.Used, T1.UseRandomness, T1.Color, T1.[Date], T1.MDay, T1.Month, T1.Occurence, T1.ID"
-		" FROM Timers as T1, DeviceStatus as T2"
-		" WHERE ((T1.Active == 1) AND ((T1.TimerPlan == %d) OR (T1.TimerPlan == 9999)) AND (T2.ID == T1.DeviceRowID))"
+		" FROM Timers as T1, DeviceStatus as T2, Hardware as T3"
+		" WHERE ((T1.Active == 1) AND ((T1.TimerPlan == %d) OR (T1.TimerPlan == 9999)) AND (T2.ID == T1.DeviceRowID)"
+		" AND (T3.ID == T2.HardwareID) AND (T3.Enabled == 1))"
 		" ORDER BY T1.ID",
 		m_sql.m_ActiveTimerPlan);
 	if (!result.empty())
@@ -252,8 +253,9 @@ void CScheduler::ReloadSchedules()
 	result = m_sql.safe_query(
 		"SELECT T1.DeviceRowID, T1.Time, T1.Type, T1.Temperature, T1.Days, T2.Name,"
 		" T1.[Date], T1.MDay, T1.Month, T1.Occurence, T1.ID"
-		" FROM SetpointTimers as T1, DeviceStatus as T2"
-		" WHERE ((T1.Active == 1) AND ((T1.TimerPlan == %d) OR (T1.TimerPlan == 9999)) AND (T2.ID == T1.DeviceRowID))"
+		" FROM SetpointTimers as T1, DeviceStatus as T2, Hardware as T3"
+		" WHERE ((T1.Active == 1) AND ((T1.TimerPlan == %d) OR (T1.TimerPlan == 9999)) AND (T2.ID == T1.DeviceRowID)"
+		" AND (T3.ID == T2.HardwareID) AND (T3.Enabled == 1))"
 		" ORDER BY T1.ID",
 		m_sql.m_ActiveTimerPlan);
 	if (!result.empty())

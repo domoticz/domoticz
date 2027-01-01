@@ -120,8 +120,10 @@ bool MQTT::StartHardware()
 
 void MQTT::StopMQTT()
 {
+	// Only drops the broker connection. m_bIsStarted is left alone: this runs on every
+	// (re)connect from the worker thread, and clearing it there would make the hardware
+	// look stopped, so a scheduled MainWorker start would start it a second time.
 	disconnect();
-	m_bIsStarted = false;
 }
 
 bool MQTT::StopHardware()
@@ -815,7 +817,7 @@ void MQTT::SendDeviceInfo(const int HwdID, const uint64_t DeviceRowIdx, const st
 
 		root["idx"] = Json::Value::UInt64(DeviceRowIdx);
 		root["hwid"] = hwid;
-		root["org_hwid"] = hwid;
+		root["org_hwid"] = org_hwid;
 
 		if ((dType == pTypeTEMP) || (dType == pTypeTEMP_BARO) || (dType == pTypeTEMP_HUM) || (dType == pTypeTEMP_HUM_BARO) || (dType == pTypeBARO) || (dType == pTypeHUM) ||
 		    (dType == pTypeWIND) || (dType == pTypeRAIN) || (dType == pTypeUV) || (dType == pTypeCURRENT) || (dType == pTypeCURRENTENERGY) || (dType == pTypeENERGY) ||

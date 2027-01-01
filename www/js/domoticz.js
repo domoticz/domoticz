@@ -97,6 +97,23 @@ function fnGetSelected(oTableLocal) {
 	return oTableLocal.$('tr.row_selected');
 }
 
+// A plain counter (meter type Counter) is reported unrounded, so scripts can calculate with it. When it was divided
+// by its divider, show it with at most three decimals, like energy, gas and water meters, and without trailing
+// zeros. The unit after the number is kept, and any other text or device is returned unchanged.
+function formatCounterText(text, device) {
+	if (text === undefined || text === null || !device || device.SwitchTypeVal !== 3) {
+		return text;
+	}
+	var divider = parseFloat(device.Divider);
+	if (isNaN(divider) || divider === 1) {
+		return text;
+	}
+	return String(text).replace(/^-?\d+(?:\.\d+)?(?:e[-+]?\d+)?/i, function (number) {
+		var shown = parseFloat(number).toFixed(3).replace(/\.?0+$/, '');
+		return (shown === '-0') ? '0' : shown;
+	});
+}
+
 // Renders a battery level (0-100, or 255 = "not available") as a Font Awesome
 // battery glyph filled to match the level and coloured by it: red when nearly
 // empty, amber when low, green otherwise (the same thresholds the old level bar
@@ -877,7 +894,7 @@ function GetLayoutFromURL() {
 }
 
 function SetLayoutURL(name) {
-	window.location.hash = name;
+	dzNavigateHash('#' + name);
 }
 
 function SwitchLayout(layout) {
@@ -885,7 +902,7 @@ function SwitchLayout(layout) {
 		clearInterval($.myglobals.refreshTimer);
 		var dest_layout = layout.substring(10);
 		dest_layout = dest_layout.replace(/ /g, "%20");
-		window.location = '#/Custom/' + dest_layout;
+		dzNavigateHash('#/Custom/' + dest_layout);
 		return;
 	}
 	if (layout == "Restart") {
@@ -944,7 +961,7 @@ function SwitchLayout(layout) {
 		layout = 'Floorplans';
 	}
 
-	window.location = '#' + layout;
+	dzNavigateHash('#' + layout);
 }
 
 function checkLength(o, min, max) {
@@ -1370,6 +1387,19 @@ function reload_cam_image() {
 	xx.src = $.camfeed + "&count=" + $.count + "?t=" + new Date().getTime();
 	$.count++;
 	$('#dialog-camera-live #camfeed').attr("src", xx.src);
+}
+
+function retry_cam_image() {
+	if ((typeof $.camfeed == 'undefined') || ($.camfeed == ""))
+		return;
+	if (typeof $.myglobals.refreshTimer != 'undefined') {
+		clearTimeout($.myglobals.refreshTimer)
+	}
+	// The cached snapshot endpoint can return an empty response while its first
+	// background fetch is still running. An image error has no onload callback to
+	// restart polling, so retry after a short delay instead of leaving the dialog
+	// permanently blank.
+	$.myglobals.refreshTimer = setTimeout(reload_cam_image, 1000);
 }
 
 function ShowCameraLiveStream(Name, camIdx, AspectRatio) {
@@ -2224,6 +2254,32 @@ function ShowSetpointPopupInt(mouseX, mouseY, idx, currentvalue, ismobile, step,
 	}
 	$('#setpoint_popup').i18n();
 	$("#setpoint_popup").show();
+	if (bIsMobile == false) {
+		FitPopupInView($("#setpoint_popup"), mouseX, mouseY);
+	}
+}
+
+// Keeps a popup opened next to a click inside the visible part of the page: left of
+// the click when there is no room on the right, and moved up at the bottom.
+function FitPopupInView(popup, mouseX, mouseY) {
+	var view = window.visualViewport;
+	var viewLeft = view ? view.pageLeft : window.pageXOffset;
+	var viewTop = view ? view.pageTop : window.pageYOffset;
+	var viewWidth = view ? view.width : document.documentElement.clientWidth;
+	var viewHeight = view ? view.height : document.documentElement.clientHeight;
+
+	// measured at the left of the view, near the right edge it would wrap and seem narrower
+	popup.css("left", viewLeft);
+	var width = popup.outerWidth();
+	var height = popup.outerHeight();
+
+	var left = mouseX + 15;
+	if (left + width > viewLeft + viewWidth) {
+		left = mouseX - 15 - width;
+	}
+	left = Math.max(viewLeft, Math.min(left, viewLeft + viewWidth - width));
+	var top = Math.max(viewTop, Math.min(mouseY, viewTop + viewHeight - height));
+	popup.css({ "left": left, "top": top });
 }
 
 function CloseSetpointPopup() {
@@ -2784,27 +2840,34 @@ function WatchLiveSearch(){
 		if(_debug_livesearch)  console.log('LiveSearch: processing on keyup - "'+$(this).val()+'"');
 		var query	=$(this).val();
 		if(window.myglobals) window.myglobals.LastSearchFilter = query;
-		var div		=$('.divider');
 		var cont	=$('.devicesList');
+		var div		=cont.find('.divider');
 		var items	=$('.itemBlock');
 		var cl_shown	='liveSearchShown';
+		var cl_search	='devicesListSearchFiltered';
 		var filt_search		=$(this).closest('.jsTbFiltSearch');
 		var cl_withres	='tbFiltSearchWithResults';
 
 		if(query.length == 0){
 			filt_search.removeClass(cl_withres);
-			if(cont.hasClass('devicesListFiltered')){
-				cont.removeClass('devicesListFiltered');
+			if(cont.hasClass(cl_search)){
+				cont.removeClass(cl_search);
+				if(cont.hasClass('devicesListFiltered')){
+					cont.removeClass('devicesListFiltered');
+					div.addClass('row');
+				}
 				div.css('display','block');
-				div.addClass('row');
 				div.find('.clearfix').show(); /* only for Weather and Temperatures pages */
 				items.show().removeClass('liveSearchShown').trigger('dz:livesearch:show');
 			}
 		}
 		else{
 			filt_search.addClass(cl_withres);
-			if(! cont.hasClass('devicesListFiltered')){
-				cont.addClass('devicesListFiltered');
+			if(! cont.hasClass(cl_search)){
+				cont.addClass(cl_search);
+				if(div.hasClass('row')){
+					cont.addClass('devicesListFiltered');
+				}
 				div.css('display','inline');
 			}
 			div.removeClass('row');
@@ -2886,28 +2949,49 @@ function WatchDescriptions(){
 };
 
 /**
- * Calculate self-sufficiency percentage.
+ * Calculate self-sufficiency percentage: the share of the house consumption that did not come from the grid.
  *
- * self_sufficiency = min(100, (solar - p1Export + bat_discharge) / house x 100)
+ * self_sufficiency = (1 - grid_import / house) x 100, limited to 0..100
  *
- * Subtracting p1Export from solar removes the exported portion, leaving only
- * solar that stayed in the local system.  Adding bat_discharge back cancels
- * the battery's contribution to p1Export (battery-to-grid), so the numerator
- * algebraically reduces to (solarToHouse + batToHouse) — the energy that
- * actually powered the house from local sources.
+ * house is grid_import + solar - grid_export - battery_charge + battery_discharge, so solar stored in the battery
+ * counts once, when the battery delivers it to the house. Energy the battery charged from the grid counts as grid
+ * energy. Without a battery this equals (solar - grid_export) / house. The same definition is used by Home Assistant,
+ * evcc and SMA (Autarkiegrad).
  *
- * This is exact for:
- *   - No-battery setups
- *   - Arbitrage batteries (charge from grid, discharge to grid)
- *   - Standard daily solar→battery→house cycles (solar covers house → clamps correctly to 100%)
+ * Daily totals cannot tell a battery charged from solar from one charged from the grid, so a battery that charges
+ * from the grid and delivers back to the grid (trading) reads too low. The server splits the flows per short log
+ * interval instead (getEnergyBalance below); this daily formula is the fallback when that is not available.
  *
- * @param {number} solarKwh        - Solar production today (kWh)
- * @param {number} p1ExportKwh     - Total energy exported to grid today (kWh)
- * @param {number} batDischargeKwh - Battery discharged today (kWh), 0 if no battery
- * @param {number} houseKwh        - Total house consumption today (kWh)
- * @returns {number} Self-sufficiency percentage [0..100]
+ * @param {number} gridImportKwh - Energy imported from the grid today (kWh)
+ * @param {number} houseKwh      - Total house consumption today (kWh)
+ * @returns {?number} Self-sufficiency percentage [0..100], or null when the house consumption is not known yet
  */
-function calcSelfSufficiency(solarKwh, p1ExportKwh, batDischargeKwh, houseKwh) {
-	if (houseKwh <= 0) return 0;
-	return Math.min(100, Math.max(0, (solarKwh - p1ExportKwh + batDischargeKwh) / houseKwh * 100));
+function calcSelfSufficiency(gridImportKwh, houseKwh) {
+	if (!(houseKwh > 0)) return null;
+	return Math.min(100, Math.max(0, (1 - Math.max(0, gridImportKwh) / houseKwh) * 100));
+}
+
+/**
+ * Today's energy flows of the Energy Dashboard devices as calculated by the server per short log interval
+ * (type=command&param=getenergybalance). The server tracks how much of the battery energy came from the grid, so
+ * its SelfSufficiency is also right for a battery that charges from the grid. The answer is shared for a minute
+ * between all callers.
+ *
+ * @param {object} $http - AngularJS $http service of the caller
+ * @returns {Promise<?object>} The getenergybalance answer, or null when it is not available
+ */
+var energyBalanceCache = { time: 0, promise: null };
+function getEnergyBalance($http) {
+	var now = Date.now();
+	if (!energyBalanceCache.promise || (now - energyBalanceCache.time > 60000)) {
+		energyBalanceCache.time = now;
+		energyBalanceCache.promise = $http.get('json.htm', { params: { type: 'command', param: 'getenergybalance' } })
+			.then(function (response) {
+				var data = response.data;
+				return (data && data.status === 'OK' && (data.Method === '5min' || data.Method === 'daily')) ? data : null;
+			}, function () {
+				return null;
+			});
+	}
+	return energyBalanceCache.promise;
 }

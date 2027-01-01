@@ -151,6 +151,7 @@
 								if (window.myglobals.ismobileint == false) {
 									$element.find('.span4').draggable({
 										helper: 'clone',
+										distance: 10,
 										opacity: 0.7,
 										zIndex: 1000,
 										revert: 'invalid',
@@ -244,11 +245,16 @@
 				RefreshItem(deviceData);
 			});
 
+			$scope.$on('device_plans_changed', function () {
+				ShowUtilities();
+			});
+
 			var dialog_editutilitydevice_buttons = {};
 
 			dialog_editutilitydevice_buttons[$.t("Update")] = function () {
 				var bValid = true;
 				bValid = bValid && checkLength($("#dialog-editutilitydevice #devicename"), 2, 100);
+				var showAdjustment = ($('#dialog-editutilitydevice').data('dzShowAdjustment') === true);
 				if (bValid) {
 					var url = "json.htm?type=command&param=setused&idx=" + $.devIdx +
 						'&name=' + encodeURIComponent($("#dialog-editutilitydevice #devicename").val()) +
@@ -258,6 +264,10 @@
 					}
 					if ($('#dialog-editutilitydevice').data('dzShowBar') === true) {
 						url += '&color=' + encodeURIComponent(dzBarService.getColorJson());
+					}
+					if (showAdjustment) {
+						var adjustment = $("#dialog-editutilitydevice #adjustment").val().trim().replace(',', '.');
+						url += '&addjvalue=' + encodeURIComponent(adjustment === '' ? '0' : adjustment);
 					}
 					url += '&used=true';
 					$(this).dialog("close");

@@ -1,15 +1,14 @@
 define(['app'], function (app) {
 	app.controller('RestoreDatabaseController', ['$scope', '$rootScope', '$window', '$location', '$http', '$interval', function ($scope, $rootScope, $window, $location, $http, $interval) {
 
-		$scope.selected_file = "";
 		$scope.uploading = false;
 		$scope.restoring = false;
 		$scope.uploadProgress = 0;
 		$scope.errorMessage = "";
 		$scope.isDragOver = false;
 
-		var restoreHandled = false;
 		var pollTimer = null;
+		var destroyed = false;
 
 		init();
 
@@ -18,7 +17,6 @@ define(['app'], function (app) {
 			$scope.restoring = false;
 			$scope.uploadProgress = 0;
 			$scope.errorMessage = "";
-			restoreHandled = false;
 
 			var formData = new FormData();
 			formData.append('dbasefile', $scope.file);
@@ -32,45 +30,55 @@ define(['app'], function (app) {
 					progress: function (e) {
 						if (e.lengthComputable) {
 							$scope.uploadProgress = Math.round(100 * e.loaded / e.total);
-							if ($scope.uploadProgress >= 100 && !$scope.restoring) {
+							if (e.loaded >= e.total && !$scope.restoring) {
+								// Upload complete, the response follows when the server
+								// has finished restoring and restarting the hardware.
 								$scope.restoring = true;
-								// Upload complete - server is now restoring the database.
-								// The POST response is delayed while hardware reinitializes.
-								// Poll server readiness instead of waiting for the response.
-								startServerPoll();
 							}
 						}
 					}
-				},
-				timeout: 600000
+				}
+				// No timeout: a large database over a slow link takes long
 			}).then(function successCallback(response) {
-				handleRestoreComplete();
-			}, function errorCallback(response) {
-				if (restoreHandled) return;
-				// If polling and connection was lost, let poll handle recovery
-				if (pollTimer && response.status === 0) return;
-				cancelPoll();
-				$scope.uploading = false;
-				$scope.restoring = false;
-				if (response.status === 413) {
-					$scope.errorMessage = $.t('Database file is too large.');
-				} else if (response.status === 0) {
-					$scope.errorMessage = $.t('Connection lost during restore. Please wait and check the system.');
+				if (response.data && response.data.status === 'OK') {
+					handleRestoreComplete();
 				} else {
-					$scope.errorMessage = $.t('Database restore failed. Please check the Domoticz log for details.');
+					showError($.t('Database restore failed. Please check the Domoticz log for details.'));
+				}
+			}, function errorCallback(response) {
+				if (response.status === 413) {
+					showError($.t('Database file is too large.'));
+				} else if (response.status === 503) {
+					showError($.t('The server could not receive the database. Please check the free disk space and the Domoticz log.'));
+				} else if ((response.status === 502 || response.status === 504) && $scope.restoring && !destroyed) {
+					// A proxy gave up waiting, the server may still be restoring
+					startServerPoll();
+				} else if (response.status > 0) {
+					showError($.t('Database restore failed. Please check the Domoticz log for details.'));
+				} else if ($scope.restoring && !destroyed) {
+					// The file was uploaded but the response got lost
+					startServerPoll();
+				} else {
+					showError($.t('Connection lost during restore. Please wait and check the system.'));
 				}
 			});
 		};
 
 		function handleRestoreComplete() {
-			if (restoreHandled) return;
-			restoreHandled = true;
-			cancelPoll();
 			$scope.uploading = false;
 			$scope.restoring = false;
 			bootbox.alert($.t('Database restored successfully. The system will now reload.'), function () {
-				$window.location = '/#Dashboard';
+				// A real reload, everything the page holds is from before the restore.
+				// Keeps the web root when Domoticz runs below one.
+				$window.location.hash = '#/Dashboard';
+				$window.location.reload();
 			});
+		}
+
+		function showError(message) {
+			$scope.uploading = false;
+			$scope.restoring = false;
+			$scope.errorMessage = message;
 		}
 
 		function cancelPoll() {
@@ -84,20 +92,18 @@ define(['app'], function (app) {
 			var checkCount = 0;
 			pollTimer = $interval(function () {
 				checkCount++;
-				// Skip first tick to give the server time to start restoring
-				if (checkCount < 2) return;
-				// Timeout after 2 minutes
-				if (checkCount > 60) {
+				// Give up after 10 minutes, restoring a large database takes a while
+				if (checkCount > 300) {
 					cancelPoll();
-					$scope.uploading = false;
-					$scope.restoring = false;
-					$scope.errorMessage = $.t('Server did not respond in time. Please check the system and reload the page.');
+					showError($.t('Server did not respond in time. Please check the system and reload the page.'));
 					return;
 				}
 				$http.get('json.htm?type=command&param=getversion', { timeout: 3000 })
 					.then(function (resp) {
-						if (resp.data && resp.data.status === 'OK') {
-							handleRestoreComplete();
+						if (pollTimer && resp.data && resp.data.status === 'OK') {
+							// A reachable server says nothing about the restore itself
+							cancelPoll();
+							showError($.t('The server is back, but the result of the restore is unknown. Please check the Domoticz log.'));
 						}
 					}, function () {
 						// Server not ready yet, keep polling
@@ -105,8 +111,15 @@ define(['app'], function (app) {
 			}, 2000);
 		}
 
+		$scope.fileSize = function (bytes) {
+			if (bytes >= 1048576) {
+				return (bytes / 1048576).toFixed(1) + ' MB';
+			}
+			return Math.ceil(bytes / 1024) + ' KB';
+		};
+
 		$scope.onSubmit = function () {
-			if (typeof $scope.file == 'undefined') {
+			if (!$scope.file || $scope.uploading) {
 				return;
 			}
 			bootbox.confirm($.t('Are you sure you want to restore this database? Current data will be overwritten.'), function (result) {
@@ -119,6 +132,7 @@ define(['app'], function (app) {
 		};
 
 		$scope.$on('$destroy', function () {
+			destroyed = true;
 			cancelPoll();
 		});
 
@@ -130,12 +144,17 @@ define(['app'], function (app) {
 				dropZone.addEventListener('dragover', function (e) {
 					e.preventDefault();
 					e.stopPropagation();
-					$scope.$apply(function () { $scope.isDragOver = true; });
+					// Fires continuously, so only digest when it changes
+					if (!$scope.isDragOver) {
+						$scope.$apply(function () { $scope.isDragOver = true; });
+					}
 				});
 				dropZone.addEventListener('dragleave', function (e) {
 					e.preventDefault();
 					e.stopPropagation();
-					$scope.$apply(function () { $scope.isDragOver = false; });
+					if ($scope.isDragOver) {
+						$scope.$apply(function () { $scope.isDragOver = false; });
+					}
 				});
 				dropZone.addEventListener('drop', function (e) {
 					e.preventDefault();
@@ -143,10 +162,20 @@ define(['app'], function (app) {
 					$scope.$apply(function () {
 						$scope.isDragOver = false;
 						var files = e.dataTransfer.files;
-						if (files && files.length > 0) {
-							$scope.file = files[0];
-							$scope.selected_file = files[0].name;
+						if ($scope.uploading || !files || files.length === 0) {
+							return;
 						}
+						// The file picker only offers .db files, hold a drop to the same
+						if (!/\.db$/i.test(files[0].name)) {
+							$scope.errorMessage = $.t('Please select a .db file.');
+							return;
+						}
+						$scope.errorMessage = "";
+						$scope.file = files[0];
+						// So the file input names the dropped file too
+						var single = new DataTransfer();
+						single.items.add(files[0]);
+						document.getElementById('dbasefile').files = single.files;
 					});
 				});
 			}

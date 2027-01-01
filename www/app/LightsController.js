@@ -465,6 +465,7 @@
 								if (window.myglobals.ismobileint == false) {
 									$element.find('.span4').draggable({
 										helper: 'clone',
+										distance: 10,
 										opacity: 0.7,
 										zIndex: 1000,
 										revert: 'invalid',
@@ -1414,6 +1415,13 @@
 								ShowNotify(data.message, 3000, true);
 							}
 						}
+					},
+					error: function (xhr) {
+						var msg = $.t("Request failed") + " (" + xhr.status + ")";
+						if (xhr.responseJSON && xhr.responseJSON.message) {
+							msg = $("<div>").text(xhr.responseJSON.message).html();
+						}
+						ShowNotify(msg, 3000, true);
 					}
 				});
 			};

@@ -44,7 +44,7 @@
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
 
-#define DB_VERSION 183
+#define DB_VERSION 184
 
 #define DEFAULT_ADMINUSER "admin"
 #define DEFAULT_ADMINPWD "domoticz"
@@ -716,6 +716,7 @@ bool CSQLHelper::OpenDatabase()
 	{
 		_log.Log(LOG_ERROR, "Error opening SQLite3 database: %s", sqlite3_errmsg(m_dbase));
 		sqlite3_close(m_dbase);
+		m_dbase = nullptr;
 		return false;
 	}
 	std::string pragma_journal_mode = "PRAGMA journal_mode = " + m_journal_mode;
@@ -2227,9 +2228,13 @@ bool CSQLHelper::OpenDatabase()
 				for (const auto &sd : result)
 				{
 					std::string lowerName = "fitbit";
-					for (uint8_t i = 0; i < 6; i++)
-						lowerName[i] = sd[1][i] | 0x20;
-					if (lowerName == "fitbit")
+					const bool isLongEnoughForFitbit = sd[1].size() >= lowerName.size();
+					if (isLongEnoughForFitbit)
+					{
+						for (uint8_t i = 0; i < lowerName.size(); i++)
+							lowerName[i] = sd[1][i] | 0x20;
+					}
+					if (isLongEnoughForFitbit && lowerName == "fitbit")
 						safe_query("DELETE FROM Hardware WHERE ID=%s", sd[0].c_str());
 					else
 					{
@@ -2512,7 +2517,7 @@ bool CSQLHelper::OpenDatabase()
 				std::string sname = sd.first.substr(szWWWFolder.size() + 1);
 				//Find the image file in our database
 				std::vector<std::vector<std::string> > result;
-				result = safe_query("SELECT ID FROM Floorplans WHERE (ImageFile == '%s') COLLATE NOCASE", sname.c_str());
+				result = safe_query("SELECT ID FROM Floorplans WHERE (ImageFile == '%q') COLLATE NOCASE", sname.c_str());
 				if (result.empty())
 				{
 					//could be our example sketch, or left over images, add it to the database
@@ -2522,8 +2527,8 @@ bool CSQLHelper::OpenDatabase()
 					{
 						vname = vname.substr(0, tpos);
 					}
-					safe_query("INSERT INTO Floorplans ([Name],[ImageFile]) VALUES('%s','%s')", vname.c_str(), sname.c_str());
-					result = safe_query("SELECT ID FROM Floorplans WHERE (ImageFile == '%s')", sname.c_str());
+					safe_query("INSERT INTO Floorplans ([Name],[ImageFile]) VALUES('%q','%q')", vname.c_str(), sname.c_str());
+					result = safe_query("SELECT ID FROM Floorplans WHERE (ImageFile == '%q')", sname.c_str());
 				}
 				if (!result.empty())
 				{
@@ -2788,11 +2793,35 @@ bool CSQLHelper::OpenDatabase()
 		if (dbversion < 144)
 		{
 			//Make key in preferences primary key
-			safe_query("ALTER TABLE Preferences RENAME to Preferences_without_primary_key");
-			safe_query("DELETE from Preferences_without_primary_key WHERE Rowid NOT IN (SELECT MIN(rowid) FROM Preferences_without_primary_key GROUP BY Key)");
-			safe_query("CREATE TABLE [Preferences] ([Key] VARCHAR(50) PRIMARY KEY, [nValue] INTEGER DEFAULT 0, [sValue] VARCHAR(200))");
-			safe_query("INSERT INTO Preferences SELECT * from Preferences_without_primary_key");
-			safe_query("DROP TABLE Preferences_without_primary_key;");
+			//legacy_alter_table: shareddevicesupdate trigger references a column added in step 147
+			std::string sError;
+			auto exec144 = [this, &sError](const char *sql) {
+				char *errorMessage = nullptr;
+				if (sqlite3_exec(m_dbase, sql, nullptr, nullptr, &errorMessage) == SQLITE_OK)
+					return true;
+				sError = std::string("'") + sql + "' failed: " + (errorMessage ? errorMessage : "unknown error");
+				sqlite3_free(errorMessage);
+				return false;
+			};
+			//Hold the SQL lock so other threads cannot write into this transaction
+			std::unique_lock<std::timed_mutex> l(m_sqlQueryMutex);
+			sqlite3_exec(m_dbase, "PRAGMA legacy_alter_table=ON", nullptr, nullptr, nullptr);
+			bool bOK = exec144("BEGIN TRANSACTION");
+			if (bOK)
+			{
+				bOK = exec144("ALTER TABLE Preferences RENAME to Preferences_without_primary_key")
+					&& exec144("DELETE from Preferences_without_primary_key WHERE Rowid NOT IN (SELECT MIN(rowid) FROM Preferences_without_primary_key GROUP BY Key)")
+					&& exec144("CREATE TABLE [Preferences] ([Key] VARCHAR(50) PRIMARY KEY, [nValue] INTEGER DEFAULT 0, [sValue] VARCHAR(200))")
+					&& exec144("INSERT INTO Preferences SELECT * from Preferences_without_primary_key")
+					&& exec144("DROP TABLE Preferences_without_primary_key")
+					&& exec144("COMMIT TRANSACTION");
+				if (!bOK)
+					sqlite3_exec(m_dbase, "ROLLBACK TRANSACTION", nullptr, nullptr, nullptr);
+			}
+			sqlite3_exec(m_dbase, "PRAGMA legacy_alter_table=OFF", nullptr, nullptr, nullptr);
+			l.unlock();
+			if (!bOK)
+				_log.Log(LOG_ERROR, "DB upgrade (144): %s, Preferences kept without primary key", sError.c_str());
 		}
 		if (dbversion < 145)
 		{
@@ -3380,14 +3409,6 @@ bool CSQLHelper::OpenDatabase()
 				query("ALTER TABLE Users ADD COLUMN [Passkeys] TEXT DEFAULT NULL");
 			}
 		}
-		if (dbversion < 176)
-		{
-			// Normalize Barometer values in Temperature_Calendar.
-			// Before Sept 2023, barometer was stored as actual hPa (e.g., 1013).
-			// Now stored as *10 (e.g., 10130). Patch old data to match.
-			query("UPDATE Temperature_Calendar SET Barometer = Barometer * 10 "
-				"WHERE Barometer > 0 AND Barometer < 8500");
-		}
 		if (dbversion < 177)
 		{
 			if (!DoesColumnExistsInTable("Settings", "Hardware"))
@@ -3472,6 +3493,18 @@ bool CSQLHelper::OpenDatabase()
 			query("ALTER TABLE DeviceStatus ADD COLUMN [Icon] TEXT DEFAULT ''");
 			query(sqlCreateWebAssets);
 		}
+		if (dbversion < 184)
+		{
+			// Undo the former upgrade step 176, which multiplied every Temperature_Calendar
+			// barometer below 8500 by 10. The storage never changed: Temp+Hum+Baro sensors
+			// other than THBFloat store plain hPa, every other barometer type hPa * 10.
+			// A plain hPa value never exceeds 2000 and a *10 value never exceeds 20000,
+			// so anything above that was multiplied and is divided again.
+			safe_query("UPDATE Temperature_Calendar SET Barometer = Barometer / 10 WHERE Barometer > 2000 AND DeviceRowID IN "
+				"(SELECT ID FROM DeviceStatus WHERE Type = %d AND SubType != %d)", pTypeTEMP_HUM_BARO, sTypeTHBFloat);
+			safe_query("UPDATE Temperature_Calendar SET Barometer = Barometer / 10 WHERE Barometer > 20000 AND DeviceRowID NOT IN "
+				"(SELECT ID FROM DeviceStatus WHERE Type = %d AND SubType != %d)", pTypeTEMP_HUM_BARO, sTypeTHBFloat);
+		}
 	}
 	else if (bNewInstall)
 	{
@@ -3500,6 +3533,12 @@ bool CSQLHelper::OpenDatabase()
 				const char *envUsername = std::getenv("DOMOTICZ_ADMIN_USERNAME");
 				std::string username = (envUsername != nullptr && strlen(envUsername) > 0) ? envUsername : DEFAULT_ADMINUSER;
 				std::string password = envPassword;
+				// "at:<id>" is the session name of access tokens, a user must not look like one
+				if (username.compare(0, 3, "at:") == 0)
+				{
+					_log.Log(LOG_ERROR, "DOMOTICZ_ADMIN_USERNAME cannot start with \"at:\", using \"%s\" instead", DEFAULT_ADMINUSER);
+					username = DEFAULT_ADMINUSER;
+				}
 
 				safe_query("INSERT INTO Users (Active, Username, Password, Rights, TabsEnabled) VALUES (1, '%q', '%q', %d, 0x1F)",
 					base64_encode(username).c_str(), GenerateMD5Hash(password).c_str(), http::server::URIGHTS_ADMIN);
@@ -3894,6 +3933,10 @@ bool CSQLHelper::OpenDatabase()
 	if ((!GetPreferencesVar("DegreeDaysBaseTemperature", sValue)) || (sValue.empty()))
 	{
 		UpdatePreferencesVar("DegreeDaysBaseTemperature", "18.0");
+	}
+	if ((!GetPreferencesVar("CoolingDegreeDaysBaseTemperature", sValue)) || (sValue.empty()))
+	{
+		UpdatePreferencesVar("CoolingDegreeDaysBaseTemperature", "22.0");
 	}
 	if ((!GetPreferencesVar("HTTPURL", sValue)) || (sValue.empty()))
 	{
@@ -5518,12 +5561,12 @@ uint64_t CSQLHelper::InsertDevice(const int HardwareID, const int OrgHardwareID,
 	}
 
 	safe_query(
-		"INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SwitchType, SignalLevel, BatteryLevel, nValue, sValue, Name) "
-		"VALUES (%d,%d,'%q',%d,%d,%d,%d,%d,%d,%d,'%q','%q')",
+		"INSERT INTO DeviceStatus (HardwareID, OrgHardwareID, DeviceID, Unit, Type, SubType, SwitchType, SignalLevel, BatteryLevel, nValue, sValue, Name, Used) "
+		"VALUES (%d,%d,'%q',%d,%d,%d,%d,%d,%d,%d,'%q','%q',%d)",
 		HardwareID, OrgHardwareID, ID, unit,
 		devType, subType, switchType,
 		signallevel, batterylevel,
-		nValue, sValue, name.c_str());
+		nValue, sValue, name.c_str(), used);
 
 	//Get new ID
 	result = safe_query(
@@ -5838,6 +5881,14 @@ std::string CSQLHelper::ApplyDeviceCalibration(const unsigned char devType, cons
 	}
 	case pTypeGeneral:
 	{
+		if (subType == sTypeVoltage)
+		{
+			//Single voltage value, an offset to calibrate the sensor
+			if (AddjValue == 0.0F)
+				return sValue;
+			float voltage = static_cast<float>(atof(sValue.c_str())) + AddjValue;
+			return FormatWithMatchingPrecision(voltage, sValue, 2);
+		}
 		//pressure;forecast (used by MQTT Auto Discovery standalone pressure sensors). MQTT builds this
 		//field with "%.02f", so floor the precision at 2 decimals to match.
 		if ((subType != sTypeBaro) || (AddjValue2 == 0.0F) || (parts.size() < 2))
@@ -7849,9 +7900,18 @@ void CSQLHelper::UpdateMultiMeter()
 				if (splitresults.size() != 3)
 					continue; //impossible
 
-				double val1 = std::stod(splitresults[0]);
-				double val2 = std::stod(splitresults[1]);
-				double val3 = std::stod(splitresults[2]);
+				double val1, val2, val3;
+				try
+				{
+					val1 = std::stod(splitresults[0]);
+					val2 = std::stod(splitresults[1]);
+					val3 = std::stod(splitresults[2]);
+				}
+				catch (const std::exception &)
+				{
+					_log.Log(LOG_ERROR, "UpdateMultiMeter: Error converting sValue values! (IDX: %s, sValue: '%s', dType: %d, sType: %d)", sd[0].c_str(), sValue.c_str(), dType, dSubType);
+					continue;
+				}
 
 				value1 = std::llround(val1 * 10.0);
 				value2 = std::llround(val2 * 10.0);
@@ -7863,10 +7923,19 @@ void CSQLHelper::UpdateMultiMeter()
 				if (splitresults.size() != 4)
 					continue; //impossible
 
-				double val1 = std::stod(splitresults[0]);
-				double val2 = std::stod(splitresults[1]);
-				double val3 = std::stod(splitresults[2]);
-				double val4 = std::stod(splitresults[3]);
+				double val1, val2, val3, val4;
+				try
+				{
+					val1 = std::stod(splitresults[0]);
+					val2 = std::stod(splitresults[1]);
+					val3 = std::stod(splitresults[2]);
+					val4 = std::stod(splitresults[3]);
+				}
+				catch (const std::exception &)
+				{
+					_log.Log(LOG_ERROR, "UpdateMultiMeter: Error converting sValue values! (IDX: %s, sValue: '%s', dType: %d, sType: %d)", sd[0].c_str(), sValue.c_str(), dType, dSubType);
+					continue;
+				}
 
 				value1 = std::llround(val1 * 10.0);
 				value2 = std::llround(val2 * 10.0);
@@ -10476,98 +10545,6 @@ void CSQLHelper::EventsGetTaskItems(std::vector<_tTaskItem>& currentTasks)
 	std::copy(m_background_task_queue.begin(), m_background_task_queue.end(), std::back_inserter(currentTasks));
 }
 
-bool CSQLHelper::RestoreDatabase(const std::string& dbase)
-{
-	_log.Log(LOG_STATUS, "Restore Database: Starting...");
-	//write file to disk
-	std::string fpath;
-#ifdef WIN32
-	size_t bpos = m_dbase_name.rfind('\\');
-#else
-	size_t bpos = m_dbase_name.rfind('/');
-#endif
-	if (bpos != std::string::npos)
-		fpath = m_dbase_name.substr(0, bpos + 1);
-#ifdef WIN32
-	std::string outputfile = fpath + "restore.db";
-#else
-	std::string outputfile = "/tmp/restore.db";
-#endif
-	std::ofstream outfile;
-	outfile.open(outputfile.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
-	if (!outfile.is_open())
-	{
-		_log.Log(LOG_ERROR, "Restore Database: Could not open backup file for writing!");
-		return false;
-	}
-	outfile << dbase;
-	outfile.flush();
-	outfile.close();
-	//check if we can open the database (check if valid)
-	sqlite3 *dbase_restore = nullptr;
-	int rc = sqlite3_open(outputfile.c_str(), &dbase_restore);
-	if (rc)
-	{
-		_log.Log(LOG_ERROR, "Restore Database: Could not open SQLite3 database: %s", sqlite3_errmsg(dbase_restore));
-		sqlite3_close(dbase_restore);
-		return false;
-	}
-	if (dbase_restore == nullptr)
-		return false;
-	//could still be not valid
-	std::stringstream ss;
-	ss << "SELECT sValue FROM Preferences WHERE (Key='DB_Version')";
-	sqlite3_stmt* statement;
-	if (sqlite3_prepare_v2(dbase_restore, ss.str().c_str(), -1, &statement, nullptr) != SQLITE_OK)
-	{
-		_log.Log(LOG_ERROR, "Restore Database: Seems this is not our database, or it is corrupted!");
-		sqlite3_close(dbase_restore);
-		return false;
-	}
-	OptimizeDatabase(dbase_restore);
-	sqlite3_close(dbase_restore);
-	//we have a valid database!
-	std::remove(outputfile.c_str());
-
-	StopThread();
-
-	//stop database
-	sqlite3_close(m_dbase);
-	m_dbase = nullptr;
-	std::ofstream outfile2;
-	outfile2.open(m_dbase_name.c_str(), std::ios::out | std::ios::binary | std::ios::trunc);
-	if (!outfile2.is_open())
-	{
-		_log.Log(LOG_ERROR, "Restore Database: Could not open backup file for writing!");
-		return false;
-	}
-	outfile2 << dbase;
-	outfile2.flush();
-	outfile2.close();
-	//change ownership
-#ifndef WIN32
-	struct stat info;
-	if (stat(m_dbase_name.c_str(), &info) == 0)
-	{
-		struct passwd* pw = getpwuid(info.st_uid);
-		int ret = chown(m_dbase_name.c_str(), pw->pw_uid, pw->pw_gid);
-		if (ret != 0)
-		{
-			_log.Log(LOG_ERROR, "Restore Database: Could not set database ownership (chown returned an error!)");
-		}
-	}
-#endif
-	if (!OpenDatabase())
-	{
-		_log.Log(LOG_ERROR, "Restore Database: Error opening new database!");
-		return false;
-	}
-	//Cleanup the database
-	VacuumDatabase();
-	_log.Log(LOG_STATUS, "Restore Database: Succeeded!");
-	return true;
-}
-
 bool CSQLHelper::CopyFileBinary(const std::string& src, const std::string& dst)
 {
 	std::ifstream in(src, std::ios::binary);
@@ -10584,14 +10561,11 @@ bool CSQLHelper::CopyFileBinary(const std::string& src, const std::string& dst)
 			out.write(buf, bytesRead);
 	}
 	out.flush();
-	return out.good();
+	return !in.bad() && out.good();
 }
 
-bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
+bool CSQLHelper::IsRestorableDatabase(const std::string& sourceFilePath)
 {
-	_log.Log(LOG_STATUS, "Restore Database: Starting...");
-
-	// 1. Validate that the source file is a valid Domoticz SQLite database
 	sqlite3* dbase_restore = nullptr;
 	int rc = sqlite3_open(sourceFilePath.c_str(), &dbase_restore);
 	if (rc)
@@ -10608,29 +10582,61 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 
 	sqlite3_stmt* statement = nullptr;
 	rc = sqlite3_prepare_v2(dbase_restore,
-		"SELECT sValue FROM Preferences WHERE (Key='DB_Version')", -1, &statement, nullptr);
-	// Always finalize the statement before closing to avoid resource leaks
+		"SELECT nValue FROM Preferences WHERE (Key='DB_Version')", -1, &statement, nullptr);
+	bool validDomoticzDatabase = (rc == SQLITE_OK) && (sqlite3_step(statement) == SQLITE_ROW);
+	const int dbversion = validDomoticzDatabase ? sqlite3_column_int(statement, 0) : 0;
 	sqlite3_finalize(statement);
+	statement = nullptr;
+	if (validDomoticzDatabase)
+	{
+		rc = sqlite3_prepare_v2(dbase_restore,
+			"SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('Preferences','DeviceStatus') GROUP BY type HAVING COUNT(DISTINCT name)=2",
+			-1, &statement, nullptr);
+		validDomoticzDatabase = (rc == SQLITE_OK) && (sqlite3_step(statement) == SQLITE_ROW);
+		sqlite3_finalize(statement);
+	}
 	sqlite3_close(dbase_restore);
 
-	if (rc != SQLITE_OK)
+	if (!validDomoticzDatabase)
 	{
 		_log.Log(LOG_ERROR, "Restore Database: Not a valid Domoticz database!");
 		return false;
 	}
-	_log.Log(LOG_STATUS, "Restore Database: Source file validated OK.");
-
-	// 2. Create a safety backup of the current database for rollback.
-	//    This is a plain file copy performed before closing the database handle,
-	//    so it does not interfere with SQLite's own locking / backup API.
-	const std::string backupPath = m_dbase_name + ".pre-restore";
-	if (!CopyFileBinary(m_dbase_name, backupPath))
+	if (dbversion > DB_VERSION)
 	{
-		_log.Log(LOG_ERROR, "Restore Database: Could not create pre-restore backup! Aborting to prevent data loss.");
+		_log.Log(LOG_ERROR, "Restore Database: The database is from a newer Domoticz version, update Domoticz first!");
 		return false;
 	}
+	return true;
+}
 
-	// 3. Capture original file ownership before closing the database
+bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
+{
+	_log.Log(LOG_STATUS, "Restore Database: Starting...");
+
+	// 1. Validate that the source file is a Domoticz database we can use
+	if (!IsRestorableDatabase(sourceFilePath))
+		return false;
+	_log.Log(LOG_STATUS, "Restore Database: Source file validated OK.");
+
+	// Opening runs the upgrade steps on the restored content, which can throw.
+	// Treat that as a failed open so the rollback still happens.
+	auto tryOpenDatabase = [this]() {
+		try
+		{
+			if (OpenDatabase())
+				return true;
+		}
+		catch (const std::exception& e)
+		{
+			_log.Log(LOG_ERROR, "Restore Database: Exception while opening the database: %s", e.what());
+		}
+		sqlite3_close(m_dbase);
+		m_dbase = nullptr;
+		return false;
+	};
+
+	// 2. Capture original file ownership before closing the database
 #ifndef WIN32
 	uid_t original_uid = 0;
 	gid_t original_gid = 0;
@@ -10646,12 +10652,33 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 	}
 #endif
 
-	// 4. Stop the background thread
+	// 3. Stop the background thread
 	StopThread();
 
-	// 5. Close the current database handle
+	// 4. Close the current database handle
 	sqlite3_close(m_dbase);
 	m_dbase = nullptr;
+
+	// 5. Create a safety backup of the current database for rollback. This must
+	//    happen after the close: until then recent changes can still be in the
+	//    write-ahead log instead of in the database file.
+	const std::string backupPath = m_dbase_name + ".pre-restore";
+	if (!CopyFileBinary(m_dbase_name, backupPath))
+	{
+		_log.Log(LOG_ERROR, "Restore Database: Could not create pre-restore backup! Aborting to prevent data loss.");
+		std::remove(backupPath.c_str());
+		tryOpenDatabase(); // Also restarts background thread
+		return false;
+	}
+
+	// The backup is the only copy of the old database, so it is only removed
+	// once it has been copied back
+	auto rollback = [this, &backupPath]() {
+		if (CopyFileBinary(backupPath, m_dbase_name))
+			std::remove(backupPath.c_str());
+		else
+			_log.Log(LOG_ERROR, "Restore Database: Rollback copy failed! The previous database is kept as: %s", backupPath.c_str());
+	};
 
 	// 6. Copy the source file to the database location using buffered I/O
 	//    (64 KB buffer — never loads the entire file into memory)
@@ -10659,11 +10686,8 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 	if (!CopyFileBinary(sourceFilePath, m_dbase_name))
 	{
 		_log.Log(LOG_ERROR, "Restore Database: Write error while copying database file! Attempting rollback...");
-		// Try to restore the original database from the pre-restore backup
-		if (!CopyFileBinary(backupPath, m_dbase_name))
-			_log.Log(LOG_ERROR, "Restore Database: Rollback copy failed - database may be in an inconsistent state!");
-		OpenDatabase(); // Also restarts background thread
-		std::remove(backupPath.c_str());
+		rollback();
+		tryOpenDatabase(); // Also restarts background thread
 		return false;
 	}
 
@@ -10679,19 +10703,12 @@ bool CSQLHelper::RestoreDatabaseFromFile(const std::string& sourceFilePath)
 #endif
 
 	// 8. Reopen the database
-	if (!OpenDatabase())
+	if (!tryOpenDatabase())
 	{
 		_log.Log(LOG_ERROR, "Restore Database: Error opening new database! Attempting rollback...");
-		// Try to restore the original database from the pre-restore backup
-		if (!CopyFileBinary(backupPath, m_dbase_name))
-			_log.Log(LOG_ERROR, "Restore Database: Rollback copy failed - database may be in an inconsistent state!");
-		if (!OpenDatabase()) // Also restarts background thread
-		{
+		rollback();
+		if (!tryOpenDatabase()) // Also restarts background thread
 			_log.Log(LOG_ERROR, "Restore Database: CRITICAL - Cannot recover database!");
-			std::remove(backupPath.c_str());
-			return false;
-		}
-		std::remove(backupPath.c_str());
 		return false;
 	}
 
@@ -10853,7 +10870,7 @@ uint64_t CSQLHelper::UpdateValueHomeConfortGroupCmd(const int HardwareID, const 
 void CSQLHelper::HomeConfortGroupCmd(const std::string& ID, const unsigned char subType, const unsigned char GroupCmd)
 {
 	std::string sLastUpdate = TimeToString(nullptr, TF_DateTime);
-	safe_query("UPDATE DeviceStatus SET nValue='%s', sValue='%q', LastUpdate='%q' WHERE (DeviceID=='%q') And (Type==%d) And (SubType==%d) And (nValue!=%d)",
+	safe_query("UPDATE DeviceStatus SET nValue='%d', sValue='%q', LastUpdate='%q' WHERE (DeviceID=='%q') And (Type==%d) And (SubType==%d) And (nValue!=%d)",
 		GroupCmd,
 		"OFF",
 		sLastUpdate.c_str(),
@@ -12137,29 +12154,41 @@ bool CSQLHelper::CalcMeterPrice(const uint64_t idx, const float divider, const c
 	return bResult;
 }
 
+//True when the electricity prices come from the tariffs in the meter settings (not from a price device),
+//then returns them per kWh: usage T1/T2 and return R1/R2
+bool CSQLHelper::GetInternalEnergyTariffs(float& priceT1, float& priceT2, float& priceR1, float& priceR2)
+{
+	priceT1 = priceT2 = priceR1 = priceR2 = 0;
+	int iHP_E_Idx = 0;
+	GetPreferencesVar("HourIdxElectricityDevice", iHP_E_Idx);
+	if (iHP_E_Idx != 0x98765)
+		return false;
+	int nValue = 0;
+	if (GetPreferencesVar("CostEnergy", nValue))
+		priceT1 = static_cast<float>(nValue) / 10000.0F;
+	nValue = 0;
+	if (GetPreferencesVar("CostEnergyT2", nValue))
+		priceT2 = static_cast<float>(nValue) / 10000.0F;
+	nValue = 0;
+	if (GetPreferencesVar("CostEnergyR1", nValue))
+		priceR1 = static_cast<float>(nValue) / 10000.0F;
+	nValue = 0;
+	if (GetPreferencesVar("CostEnergyR2", nValue))
+		priceR2 = static_cast<float>(nValue) / 10000.0F;
+	return true;
+}
+
 bool CSQLHelper::CalcMultiMeterPrice(const uint64_t idx, const float divider, const char* szDateStart, const char* szDateEnd, float& price)
 {
 	if (divider == 0)
 		return false;
 
-	//When prices come from the internal meter tariffs, the logged Price column holds the usage
-	//tariff (T1/T2) active at log time, so returned energy (Value2/Value6) must be priced at the
-	//configured return tariffs (R1/R2). With a dynamic price device the logged market price
-	//applies to usage and return alike.
-	int iHP_E_Idx = 0;
-	GetPreferencesVar("HourIdxElectricityDevice", iHP_E_Idx);
-	const bool bUseReturnTariffs = (iHP_E_Idx == 0x98765);
-	float priceR1 = 0;
-	float priceR2 = 0;
-	if (bUseReturnTariffs)
-	{
-		int nValue = 0;
-		GetPreferencesVar("CostEnergyR1", nValue);
-		priceR1 = static_cast<float>(nValue) / 10000.0F;
-		nValue = 0;
-		GetPreferencesVar("CostEnergyR2", nValue);
-		priceR2 = static_cast<float>(nValue) / 10000.0F;
-	}
+	//When prices come from the internal meter tariffs, every counter has its own tariff:
+	//usage T1/T2 (Value1/Value5) and return R1/R2 (Value2/Value6). The logged Price column only
+	//knows the active tariff when it comes from a P1 USB/LAN meter, so it is not used here.
+	//With a dynamic price device the logged market price applies to usage and return alike.
+	float priceT1, priceT2, priceR1, priceR2;
+	const bool bUseMeterTariffs = GetInternalEnergyTariffs(priceT1, priceT2, priceR1, priceR2);
 
 	auto result = safe_query("SELECT Value1, Value2, Value3, Value4, Value5, Value6, Price FROM MultiMeter WHERE (DeviceRowID='%" PRIu64 "' AND Date>='%q' AND Date<='%q 00:00:00') ORDER BY Date ASC",
 		idx, szDateStart, szDateEnd);
@@ -12172,7 +12201,7 @@ bool CSQLHelper::CalcMultiMeterPrice(const uint64_t idx, const float divider, co
 
 	for (const auto& itt : result)
 	{
-		float rec_price = std::stof(itt[6]);
+		float rec_price = static_cast<float>(atof(itt[6].c_str()));
 
 		int64_t cntrs[6];
 		for (int ii = 0; ii < 6; ii++)
@@ -12182,9 +12211,13 @@ bool CSQLHelper::CalcMultiMeterPrice(const uint64_t idx, const float divider, co
 			{
 				int64_t total = cntrs[ii] - last_cntrs[ii];
 				float rate = rec_price;
-				if (bUseReturnTariffs)
+				if (bUseMeterTariffs)
 				{
-					if (ii == 1) //Value2 = R1 return
+					if (ii == 0) //Value1 = T1 usage
+						rate = priceT1;
+					else if (ii == 4) //Value5 = T2 usage
+						rate = priceT2;
+					else if (ii == 1) //Value2 = R1 return
 						rate = priceR1;
 					else if (ii == 5) //Value6 = R2 return
 						rate = priceR2;

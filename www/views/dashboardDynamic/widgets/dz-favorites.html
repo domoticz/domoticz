@@ -26,7 +26,7 @@
 
         <!-- Device list for the active category -->
         <div class="dd-dz-favorites-body">
-            <div ng-repeat="device in ctrl.activeDevices track by device.idx" class="dd-dz-fav-item">
+            <div ng-repeat="device in ctrl.activeDevices track by ctrl.favKey(device)" class="dd-dz-fav-item">
                 <dz-light-widget
                     ng-if="ctrl.isLight(device)"
                     device="device"

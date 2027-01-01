@@ -9,7 +9,16 @@ define([
         return '°' + (($.myglobals && $.myglobals.tempsign) || 'C');
     }
 
-    function detectSensor(device) {
+    function detectSensor(device, range) {
+        // The day graph returns energy per interval in Wh, the longer ranges in kWh
+        // Day data has v, week/month rows v_avg; today's row only has v_min/v_max until the day is over
+        function valueOrAvg(d) {
+            if (d.v !== undefined) return d.v;
+            if (d.v_avg !== undefined) return d.v_avg;
+            if (d.v_min !== undefined && d.v_max !== undefined) return (parseFloat(d.v_min) + parseFloat(d.v_max)) / 2;
+            return undefined;
+        }
+        var energyUnit = (range === 'day') ? 'Wh' : 'kWh';
         var type = device.Type || '';
         var sub  = device.SubType || '';
         var stv  = device.SwitchTypeVal;
@@ -26,31 +35,40 @@ define([
             // Day range returns `v`; week/month/year aggregates return v_min/v_max/v_avg.
             return {
                 sensor: 'Percentage',
-                field: function(d) { return d.v !== undefined ? d.v : d.v_avg; },
+                field: valueOrAvg,
                 unit: '%',
                 weekApi: true
             };
         }
         if (type === 'General' && sub === 'Voltage') {
-            return { sensor: 'counter', field: function(d){ return d.v !== undefined ? d.v : d.v_avg; }, unit: 'V', weekApi: true };
+            return { sensor: 'counter', field: valueOrAvg, unit: 'V', weekApi: true };
         }
         if (type === 'General' && sub === 'Current') {
-            return { sensor: 'counter', field: function(d){ return d.v !== undefined ? d.v : d.v_avg; }, unit: 'A', weekApi: true };
+            return { sensor: 'counter', field: valueOrAvg, unit: 'A', weekApi: true };
+        }
+        // Other single value General sensors share the counter graph with Voltage and Current;
+        // the unit is taken from the device's own value text (e.g. "1.2 bar", "45 dB")
+        if (type === 'General' && ['Pressure', 'Visibility', 'Distance', 'Solar Radiation', 'Sound Level'].indexOf(sub) >= 0) {
+            var unitMatch = String(device.Data || '').match(/^\s*-?[\d.,]+\s*(.*)$/);
+            return { sensor: 'counter', field: valueOrAvg, unit: (unitMatch && unitMatch[1]) || '?', weekApi: true };
         }
         if (type === 'General' && sub === 'Custom Sensor') {
-            return { sensor: 'Percentage', field: function(d){ return d.v !== undefined ? d.v : d.v_avg; }, unit: device.SensorUnit || '?', weekApi: true };
+            return { sensor: 'Percentage', field: valueOrAvg, unit: device.SensorUnit || '?', weekApi: true };
         }
         if (type === 'Air Quality') {
             return { sensor: 'counter', field: function(d){ return d.co2 !== undefined ? d.co2 : d.co2_avg; }, unit: 'ppm', weekApi: true };
+        }
+        if (type === 'P1 Smart Meter') {
+            // The P1 day graph returns the average power (Watt) per interval, not energy
+            return { sensor: 'counter', field: function(d){ return d.v !== undefined ? d.v : d.v1; }, unit: (range === 'day') ? 'W' : 'kWh', weekApi: true };
         }
         if (type.indexOf('Meter') >= 0 || type === 'Cube Electric' ||
             (type === 'General' && (sub === 'kWh' || sub === 'Counter Incremental' || sub === 'Managed Counter'))) {
             if (stv === 1) { return { sensor: 'counter', field: function(d){ return d.v; }, unit: 'm³', weekApi: true }; }
             if (stv === 2) { return { sensor: 'counter', field: function(d){ return d.v; }, unit: 'L', weekApi: true }; }
-            return { sensor: 'counter', field: function(d){ return d.v !== undefined ? d.v : d.v1; }, unit: 'kWh', weekApi: true };
-        }
-        if (type === 'P1 Smart Meter') {
-            return { sensor: 'counter', field: function(d){ return d.v !== undefined ? d.v : d.v1; }, unit: 'kWh', weekApi: true };
+            // Meter type Counter carries its own units (e.g. a price in €), it is not energy
+            if (stv === 3) { return { sensor: 'counter', field: function(d){ return d.v; }, unit: device.ValueUnits || device.ValueQuantity || '?', weekApi: true }; }
+            return { sensor: 'counter', field: function(d){ return d.v !== undefined ? d.v : d.v1; }, unit: energyUnit, weekApi: true };
         }
         // Usage devices (instantaneous Watts — P1 phase power, smart plugs, etc.)
         // The graph endpoint returns the wattage in field `u` for these devices.
@@ -77,8 +95,8 @@ define([
 
     // Auto-detect the sensor, then apply an optional metric override. The override
     // only takes effect on temp-routed sensors (where te/hu/ba/se share one graph).
-    function resolveSensor(device, metric) {
-        var base = detectSensor(device);
+    function resolveSensor(device, metric, range) {
+        var base = detectSensor(device, range);
         if (metric && base.sensor === 'temp' && TEMP_METRICS[metric]) {
             var m = TEMP_METRICS[metric];
             return {
@@ -260,7 +278,7 @@ define([
                         if (devices.some(function(d) { return d === undefined; })) { return; }
 
                         var sensorInfos = devices.map(function(device, i) {
-                            return device ? resolveSensor(device, selected[i].metric)
+                            return device ? resolveSensor(device, selected[i].metric, range)
                                           : { sensor: 'temp', field: function(d){ return d.te; }, unit: '?' };
                         });
 
@@ -374,7 +392,8 @@ define([
                         chart: {
                             animation:       false,
                             backgroundColor: 'transparent',
-                            marginTop:       10,
+                            // A title needs its own space above the plot, a fixed margin draws the lines over it
+                            marginTop:       cfg.title ? undefined : 10,
                             style:           { fontFamily: 'inherit' },
                             height:          container.offsetHeight || 200,
                             width:           container.offsetWidth  || null,
@@ -501,8 +520,11 @@ define([
                         // If only display options changed (same devices + range), update chart in-place.
                         if (chart && oldParts[0] === newParts[0] && oldParts[1] === newParts[1]) {
                             var showLegend = cfg.showLegend !== false;
-                            chart.setTitle({ text: cfg.title || null });
-                            chart.legend.update({ enabled: showLegend });
+                            chart.update({
+                                chart:  { marginTop: cfg.title ? null : 10 },
+                                title:  { text: cfg.title || null },
+                                legend: { enabled: showLegend }
+                            });
                         } else {
                             load();
                         }

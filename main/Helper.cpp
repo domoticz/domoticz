@@ -16,11 +16,13 @@
 #include <fstream>
 #include <math.h>
 #include <algorithm>
+#include <cstdint>
 #include <sstream>
 #include <openssl/aes.h>
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 #include <openssl/err.h>
+#include <openssl/rand.h>
 
 #include <chrono>
 #include <limits.h>
@@ -286,6 +288,121 @@ void stdupper(std::wstring& inoutstring)
 void stdlower(std::wstring& inoutstring)
 {
 	std::transform(inoutstring.begin(), inoutstring.end(), inoutstring.begin(), ::towlower);
+}
+
+void stdlower_utf8(std::string& inoutstring)
+{
+	// Locale-independent lowercase for UTF-8 text. stdlower() folds one
+	// byte at a time and towlower() follows the C locale (which Domoticz
+	// never changes), so neither folds letters such as Ü or É. Decode
+	// UTF-8, apply simple case folding for ASCII, Latin-1, Latin
+	// Extended-A, Greek and Cyrillic, and encode back. Bytes that are
+	// not valid UTF-8 are copied through unchanged.
+	std::string result;
+	result.reserve(inoutstring.size());
+	size_t i = 0;
+	while (i < inoutstring.size())
+	{
+		unsigned char lead = static_cast<unsigned char>(inoutstring[i]);
+		unsigned int cp = lead;
+		size_t len = 1;
+		if ((lead & 0xE0) == 0xC0)
+		{
+			cp = lead & 0x1F;
+			len = 2;
+		}
+		else if ((lead & 0xF0) == 0xE0)
+		{
+			cp = lead & 0x0F;
+			len = 3;
+		}
+		else if ((lead & 0xF8) == 0xF0)
+		{
+			cp = lead & 0x07;
+			len = 4;
+		}
+		bool valid = (len == 1) ? (lead < 0x80) : (i + len <= inoutstring.size());
+		if (valid && len > 1)
+		{
+			for (size_t j = 1; j < len; ++j)
+			{
+				unsigned char cont = static_cast<unsigned char>(inoutstring[i + j]);
+				if ((cont & 0xC0) != 0x80)
+				{
+					valid = false;
+					break;
+				}
+				cp = (cp << 6) | (cont & 0x3F);
+			}
+			// Reject overlong encodings, surrogates and out-of-range values
+			if (valid && ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) ||
+			              (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+			              (cp >= 0xD800 && cp <= 0xDFFF)))
+				valid = false;
+		}
+		if (!valid)
+		{
+			result += inoutstring[i++];
+			continue;
+		}
+		i += len;
+
+		unsigned int lower = cp;
+		if (cp >= 'A' && cp <= 'Z')
+			lower = cp + 0x20;
+		else if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7)
+			lower = cp + 0x20;
+		else if (cp >= 0x100 && cp <= 0x12F && (cp % 2 == 0))
+			lower = cp + 1;
+		else if (cp >= 0x132 && cp <= 0x137 && (cp % 2 == 0))
+			lower = cp + 1;
+		else if (cp >= 0x139 && cp <= 0x148 && (cp % 2 == 1))
+			lower = cp + 1;
+		else if (cp >= 0x14A && cp <= 0x177 && (cp % 2 == 0))
+			lower = cp + 1;
+		else if (cp == 0x178)
+			lower = 0xFF;
+		else if (cp >= 0x179 && cp <= 0x17E && (cp % 2 == 1))
+			lower = cp + 1;
+		else if ((cp >= 0x391 && cp <= 0x3A1) || (cp >= 0x3A3 && cp <= 0x3AB))
+			lower = cp + 0x20;
+		else if (cp == 0x386)
+			lower = 0x3AC; // Ά -> ά
+		else if (cp >= 0x388 && cp <= 0x38A)
+			lower = cp + 0x25; // Έ Ή Ί -> έ ή ί
+		else if (cp == 0x38C)
+			lower = 0x3CC; // Ό -> ό
+		else if (cp >= 0x38E && cp <= 0x38F)
+			lower = cp + 0x3F; // Ύ Ώ -> ύ ώ
+		else if (cp == 0x3C2)
+			lower = 0x3C3; // final sigma ς folds to σ, so ΟΣ matches ος
+		else if (cp >= 0x400 && cp <= 0x40F)
+			lower = cp + 0x50;
+		else if (cp >= 0x410 && cp <= 0x42F)
+			lower = cp + 0x20;
+
+		if (lower < 0x80)
+			result += static_cast<char>(lower);
+		else if (lower < 0x800)
+		{
+			result += static_cast<char>(0xC0 | (lower >> 6));
+			result += static_cast<char>(0x80 | (lower & 0x3F));
+		}
+		else if (lower < 0x10000)
+		{
+			result += static_cast<char>(0xE0 | (lower >> 12));
+			result += static_cast<char>(0x80 | ((lower >> 6) & 0x3F));
+			result += static_cast<char>(0x80 | (lower & 0x3F));
+		}
+		else
+		{
+			result += static_cast<char>(0xF0 | (lower >> 18));
+			result += static_cast<char>(0x80 | ((lower >> 12) & 0x3F));
+			result += static_cast<char>(0x80 | ((lower >> 6) & 0x3F));
+			result += static_cast<char>(0x80 | (lower & 0x3F));
+		}
+	}
+	inoutstring = result;
 }
 
 std::vector<std::string> GetSerialPorts(bool& bUseDirectPath)
@@ -1449,6 +1566,9 @@ static int accSeed = 0;
 
 int GenerateRandomNumber(const int range)
 {
+	if (range <= 0)
+		return 0;
+
 	if (p == ((unsigned char*)(&entropy + 1)))
 	{
 		switch (entropy.which)
@@ -1470,7 +1590,9 @@ int GenerateRandomNumber(const int range)
 	accSeed = ((accSeed * (UCHAR_MAX + 2U)) | 1) + (int)*p;
 	p++;
 	srand(accSeed);
-	return (rand() / (RAND_MAX / range));
+	const std::uint64_t randomValue = static_cast<std::uint64_t>(rand());
+	const std::uint64_t bucketCount = static_cast<std::uint64_t>(range) + 1;
+	return static_cast<int>((randomValue * bucketCount) / (static_cast<std::uint64_t>(RAND_MAX) + 1));
 }
 
 int GetDirFilesRecursive(const std::string& DirPath, std::map<std::string, int>& _Files)
@@ -1619,16 +1741,27 @@ std::string GenerateUUID() // DCE/RFC 4122
 	//uuid[19] = ' '; //N Variant 1 UUIDs (10xx N=8..b, 2 bits)
 	uuid[23] = '-';
 
-	std::random_device rd;  // a seed source for the random number engine
-	std::mt19937 gen(rd()); // mersenne_twister_engine seeded with rd()
-	std::uniform_int_distribution<> distrib_F(0, 0x0F);
-	std::uniform_int_distribution<> distrib_3(0, 0x03);
+	// Use a cryptographically secure source. These UUIDs are used for secrets such as OAuth2
+	// signing keys, refresh tokens and authorization codes, not only device ids, so the previous
+	// mt19937 seeded with a single 32-bit value did not give enough entropy.
+	uint8_t rnd[36];
+	if (RAND_bytes(rnd, sizeof(rnd)) != 1)
+	{
+		// Only if the CSPRNG is unavailable: fill from random_device directly. Seeding an mt19937
+		// from a single random_device value would cap the entropy at 2^32, the very weakness this
+		// change removes. random_device reads the OS entropy source (/dev/urandom, BCryptGenRandom)
+		// on the supported platforms.
+		std::random_device rd;
+		for (unsigned char& r : rnd)
+			r = static_cast<uint8_t>(rd() & 0xFF);
+	}
 
 	for (size_t ii = 0; ii < uuid.size(); ii++)
 	{
 		if (uuid[ii] == ' ')
 		{
-			uuid[ii] = hexCHARS[(ii == 19) ? (8 + (distrib_3(gen) & 0x03)) : distrib_F(gen) & 0x0F];
+			const uint8_t nibble = rnd[ii] & 0x0F;
+			uuid[ii] = hexCHARS[(ii == 19) ? (8 + (nibble & 0x03)) : nibble];
 		}
 	}
 	return uuid;

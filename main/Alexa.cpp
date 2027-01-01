@@ -17,6 +17,9 @@
 #include <string>
 #include <set>
 
+// Verified when the user has asked for that in the settings
+static const HTTPClient::CloudHosts s_CloudHosts{ "amazon.com" };
+
 extern CLogger _log;
 
 namespace http {
@@ -2103,7 +2106,7 @@ static void Alexa_HandleControl_ReportState(WebEmSession& session, const Json::V
 					if (!color_result.empty() && !color_result[0][0].empty())
 					{
 						Json::Value color_json;
-						if (!ParseJSon(color_result[0][0], color_json))
+						if (ParseJSon(color_result[0][0], color_json))
 						{
 							int r = color_json.get("r", 0).asInt();
 							int g = color_json.get("g", 0).asInt();
@@ -2475,6 +2478,14 @@ void CWebServer::Alexa_HandleControl(WebEmSession& session, const request& req, 
 	// Handle scenes/groups
 	if (prefix == "scene_")
 	{
+		// Activating a scene is a switcher level operation, the same as through /json.htm.
+		// ReportState stays available to read-only users, as for devices.
+		const bool bReportState = (directive_namespace == "Alexa" && directive_name == "ReportState");
+		if (!bReportState && session.rights != URIGHTS_SWITCHER && session.rights != URIGHTS_ADMIN)
+		{
+			CreateErrorResponse(root, request_json, "NO_SUCH_ENDPOINT", "Device control not permitted");
+			return;
+		}
 		Alexa_HandleControl_scene(session, request_json, root, device_idx, directive_namespace, directive_name);
 		return;
 	}

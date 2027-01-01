@@ -882,6 +882,12 @@ namespace Plugins {
 						{
 							self->ID = atoi(result[0][0].c_str());
 
+							if (!self->pPlugin->m_DeviceDict)
+							{
+								self->pPlugin->Log(LOG_ERROR, "Device dictionary unavailable, plugin is stopping.");
+								Py_RETURN_NONE;
+							}
+
 							PyNewRef	pKey = PyLong_FromLong(self->Unit);
 							if (PyDict_SetItem((PyObject*)self->pPlugin->m_DeviceDict, pKey, (PyObject*)self) == -1)
 							{
@@ -1205,6 +1211,12 @@ namespace Plugins {
 					{
 						PyAllowThreads gil;
 						m_sql.DeleteDevices(result[0][0]);
+					}
+
+					if (!self->pPlugin->m_DeviceDict)
+					{
+						self->pPlugin->Log(LOG_ERROR, "Device dictionary unavailable, plugin is stopping.");
+						Py_RETURN_NONE;
 					}
 
 					PyNewRef	pKey = PyLong_FromLong(self->Unit);

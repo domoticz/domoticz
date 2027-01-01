@@ -22,6 +22,9 @@
 #include <libwebem/Base64.h>
 #include "Tado.h"
 
+// Verified when the user has asked for that in the settings
+static const HTTPClient::CloudHosts s_CloudHosts{ "tado.com" };
+
 #define TADO_CLIENT_ID "1bb50063-6b0c-4d11-bd99-387f4a91cc46"
 #define TADO_API_DEVICE_AUTHORIZE "https://login.tado.com/oauth2/device_authorize"
 #define TADO_API_ENVIRONMENT_URL "https://app.tado.com/env.js"
@@ -165,10 +168,11 @@ bool CTado::CreateOverlay(const int idx, const float temp, const bool heatingEna
 	_jsPostData["termination"] = _jsPostDataTermination;
 
 	Json::Value _jsRoot;
+	std::vector<std::string> _vResponseHeaders;
 
 	try
 	{
-		SendToTadoApi(Put, _sUrl, _jsPostData.toStyledString(), _sResponse, *(new std::vector<std::string>()), _jsRoot);
+		SendToTadoApi(Put, _sUrl, _jsPostData.toStyledString(), _sResponse, _vResponseHeaders, _jsRoot);
 	}
 	catch (std::exception& e)
 	{
@@ -303,10 +307,11 @@ bool CTado::GetZoneState(const int HomeIndex, const int ZoneIndex, const _tTadoH
 		std::string _sUrl = m_TadoEnvironment["tgaRestApiV2Endpoint"] + "/homes/" + zone.HomeId + "/zones/" + zone.Id + "/state";
 		Json::Value _jsRoot;
 		std::string _sResponse;
+		std::vector<std::string> _vResponseHeaders;
 
 		try
 		{
-			SendToTadoApi(Get, _sUrl, "", _sResponse, *(new std::vector<std::string>()), _jsRoot);
+			SendToTadoApi(Get, _sUrl, "", _sResponse, _vResponseHeaders, _jsRoot);
 		}
 		catch (std::exception& e)
 		{
@@ -400,9 +405,10 @@ bool CTado::GetHomeState(const int HomeIndex, _tTadoHome& home)
 		std::string _sUrl = _sstr.str();
 		Json::Value _jsRoot;
 		std::string _sResponse;
+		std::vector<std::string> _vResponseHeaders;
 		try
 		{
-			SendToTadoApi(Get, _sUrl, "", _sResponse, *(new std::vector<std::string>()), _jsRoot);
+			SendToTadoApi(Get, _sUrl, "", _sResponse, _vResponseHeaders, _jsRoot);
 		}
 		catch (std::exception& e)
 		{
@@ -514,10 +520,12 @@ bool CTado::CancelOverlay(const int Idx)
 	_sstr << m_TadoEnvironment["tgaRestApiV2Endpoint"] << "/homes/" << m_TadoHomes[HomeIdx].Id << "/zones/" << m_TadoHomes[HomeIdx].Zones[ZoneIdx].Id << "/overlay";
 	std::string _sUrl = _sstr.str();
 	std::string _sResponse;
+	std::vector<std::string> _vResponseHeaders;
+	Json::Value _jsResponse;
 
 	try
 	{
-		SendToTadoApi(Delete, _sUrl, "", _sResponse, *(new std::vector<std::string>()), *(new Json::Value), false, true);
+		SendToTadoApi(Delete, _sUrl, "", _sResponse, _vResponseHeaders, _jsResponse, false, true);
 
 	}
 	catch (std::exception& e)
@@ -872,10 +880,11 @@ bool CTado::GetHomes() {
 
 	Json::Value _jsRoot;
 	std::string _sResponse;
+	std::vector<std::string> _vResponseHeaders;
 
 	try
 	{
-		SendToTadoApi(Get, _sUrl, "", _sResponse, *(new std::vector<std::string>()), _jsRoot);
+		SendToTadoApi(Get, _sUrl, "", _sResponse, _vResponseHeaders, _jsRoot);
 	}
 	catch (std::exception& e)
 	{
@@ -921,10 +930,11 @@ bool CTado::GetZones(_tTadoHome& tTadoHome) {
 	Json::Value _jsRoot;
 
 	tTadoHome.Zones.clear();
+	std::vector<std::string> _vResponseHeaders;
 
 	try
 	{
-		SendToTadoApi(Get, _sUrl, "", _sResponse, *(new std::vector<std::string>()), _jsRoot);
+		SendToTadoApi(Get, _sUrl, "", _sResponse, _vResponseHeaders, _jsRoot);
 	}
 	catch (std::exception& e)
 	{
@@ -976,7 +986,8 @@ bool CTado::SendToTadoApi(const eTadoApiMethod eMethod, const std::string& sUrl,
 		// If the supplied postdata validates as json, add an appropriate content type header
 		if (!sPostData.empty())
 		{
-			if (ParseJSon(sPostData, *(new Json::Value))) {
+			Json::Value jsPostData;
+			if (ParseJSon(sPostData, jsPostData)) {
 				_vExtraHeaders.push_back("Content-Type: application/json");
 			}
 		}

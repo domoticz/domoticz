@@ -227,7 +227,7 @@ define(['app', 'lodash', 'RefreshingChart', 'DataLoader', 'ChartLoader', 'log/Ch
 									isShortLogChart: false,
 									yAxes: [{
 										title: {
-											text: $.t('Current') + ' (' + self.device.getUnit() + ')'
+											text: currentChartLabel(self.device) + ' (' + self.device.getUnit() + ')'
 										}
 									}],
 									extendDataRequest: function (dataRequest) {
@@ -244,6 +244,8 @@ define(['app', 'lodash', 'RefreshingChart', 'DataLoader', 'ChartLoader', 'log/Ch
 										}
 										this.categories.forEach(function (c) {
 											self.chart.chart.xAxis[0].categories.push(c); });
+										// The export rebuilds the axis from userOptions, keep the categories there too
+										self.chart.chart.xAxis[0].userOptions.categories = this.categories;
 
 										function categoriesFromGroupingBy(groupingBy) {
 											if (groupingBy === 'year') {
@@ -274,19 +276,25 @@ define(['app', 'lodash', 'RefreshingChart', 'DataLoader', 'ChartLoader', 'log/Ch
 			}
 		});
 
+		function currentChartLabel(device) {
+			// Current/Energy (CM180i) and Current (CM113) report amps, but show watts when the
+			// OWL display type is set to Watt; the device JSON carries displaytype (0 = Ampere).
+			return device.displaytype ? $.t('Power') : $.t('Current');
+		}
+
 		function chartParams(domoticzGlobals, ctrl, isShortLogChart, timestampFromDataItem, seriesSuppliers) {
 			return {
 				ctrl: ctrl,
 				range: ctrl.range,
 				device: ctrl.device,
 				sensorType: 'counter',
-				chartName: $.t('Current'),
+				chartName: currentChartLabel(ctrl.device),
 				autoRefreshIsEnabled: function() { return ctrl.logCtrl.autoRefresh; },
 				dataSupplier: {
 					yAxes: [
 						{
 							title: {
-								text: $.t('Current') + ' (' + ctrl.device.getUnit() + ')'
+								text: currentChartLabel(ctrl.device) + ' (' + ctrl.device.getUnit() + ')'
 							},
 							labels: {
 								formatter: function () {

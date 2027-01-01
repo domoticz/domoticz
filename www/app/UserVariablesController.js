@@ -108,7 +108,7 @@ define(['app'], function (app) {
 								"0": item.idx,
 								"1": item.Name,
 								"2": typeWording,
-								"3": truncateString(item.Value, 150),
+								"3": truncateString(item.Value, 60),
 								"4": item.LastUpdate
 							}).draw();
 						});

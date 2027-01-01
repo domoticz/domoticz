@@ -1,4 +1,4 @@
-define(['app'], function (app) {
+define(['app', 'hardware/setup/ShellyCoiot'], function (app, ShellyCoiot) {
 
 	/**
 	 * Table of hardware using the new structure.
@@ -19,6 +19,24 @@ define(['app'], function (app) {
 
 		$scope.SerialPortStr = [];
 		$scope.calledFetch = 0;
+
+		// SolarEdge: build the OAuth2 Site Access authorization URL from the entered Client ID
+		// and open it in a new tab. Delegated so it keeps working across hardware panel re-renders.
+		$(document).on('click', '#hardwarecontent #oauthauthorizebtn', function (e) {
+			e.preventDefault();
+			var clientId = $("#hardwarecontent #divsolaredgeapi #oauthclientid").val();
+			if (clientId == "") {
+				ShowNotify($.t('Please enter a Client ID first!'), 2500, true);
+				return;
+			}
+			var url = "https://connect.solaredge.com/authorize" +
+				"?client_id=" + encodeURIComponent(clientId) +
+				"&response_type=code" +
+				"&scope=" + encodeURIComponent("SITE_DATA DEVICE_DATA") +
+				"&redirect_uri=" + encodeURIComponent("http://localhost") +
+				"&access_duration=24";
+			window.open(url, "_blank");
+		});
 
 		var validators = { Integer:function (val, minVal, maxVal, fldName) {
 			//alert("val:" + val + ", minVal:" + minVal + ", maxVal:" + maxVal + ", fldName:" + fldName);
@@ -172,6 +190,10 @@ define(['app'], function (app) {
 			}
 			return true;
 		}
+
+		// Optional Gen1 CoIoT push settings of a Shelly hardware, as the query string tail for add/updatehardware (null when invalid).
+		// The reading and validation is shared with the Shelly setup page: hardware/setup/ShellyCoiot.js.
+		ShellyGetCoiotQuery = ShellyCoiot.getQuery;
 
 		GetStdFields = function(data) {
 			data["Name"] = encodeURIComponent($("#hardwarecontent #hardwareparamstable #hardwarename").val());
@@ -827,6 +849,7 @@ define(['app'], function (app) {
 						return;
 					}
 					Mode2 = ensynchro;
+					Mode3 = $("#hardwarecontent #ownsetpointmethod").val();
 				}
 				$.ajax({
 					url: "json.htm?type=command&param=updatehardware&htype=" + hardwaretype +
@@ -1168,15 +1191,19 @@ define(['app'], function (app) {
 				});
 			} else if (text.indexOf("SolarEdge via Web") >= 0) {
 				var apikey = $("#hardwarecontent #divsolaredgeapi #apikey").val();
-				if (apikey == "") {
-					ShowNotify($.t('Please enter an API Key!'), 2500, true);
+				var oauthclientid = $("#hardwarecontent #divsolaredgeapi #oauthclientid").val();
+				var oauthclientsecret = $("#hardwarecontent #divsolaredgeapi #oauthclientsecret").val();
+				var oauthcode = $("#hardwarecontent #divsolaredgeapi #oauthcode").val();
+				if (apikey == "" && (oauthclientid == "" || oauthclientsecret == "")) {
+					ShowNotify($.t('Please enter a Fleet API Key, or an OAuth2 Client ID and Client Secret!'), 2500, true);
 					return;
 				}
 				var webusername = $("#hardwarecontent #divsolaredgeapi #webusername").val();
 				var webpassword = $("#hardwarecontent #divsolaredgeapi #webpassword").val();
 				var siteid = $("#hardwarecontent #divsolaredgeapi #siteid").val();
 				var polloptimizers = $("#hardwarecontent #divsolaredgeapi #polloptimizers").prop("checked") ? 1 : 0;
-				var extra = encodeURIComponent(webusername + "|" + siteid);
+				var pollinterval = Math.min(360, Math.max(15, parseInt($("#hardwarecontent #divsolaredgeapi #solaredgepollinterval").val()) || 15));
+				var extra = encodeURIComponent(webusername + "|" + siteid + "|" + btoa(oauthclientid) + "|" + btoa(oauthclientsecret) + "|" + btoa(oauthcode));
 
 				$.ajax({
 					url: "json.htm?type=command&param=updatehardware&htype=" + hardwaretype +
@@ -1185,6 +1212,7 @@ define(['app'], function (app) {
 					"&password=" + encodeURIComponent(webpassword) +
 					"&extra=" + extra +
 					"&Mode1=" + polloptimizers +
+					"&Mode2=" + pollinterval +
 					"&name=" + encodeURIComponent(name) +
 					"&enabled=" + bEnabled +
 					"&idx=" + idx +
@@ -1700,6 +1728,44 @@ define(['app'], function (app) {
 					dataType: 'json',
 					success: function (data) {
 						RefreshHardwareTable();
+					},
+					error: function () {
+						ShowNotify($.t('Problem updating hardware!'), 2500, true);
+					}
+				});
+			}
+			else if (text.indexOf("Shelly devices") >= 0) {
+				var username = $("#hardwarecontent #divlogin #username").val();
+				var password = $("#hardwarecontent #divlogin #password").val();
+				var shellyClearPassword = $("#hardwarecontent #hardwareparamsshelly #shellyclearpassword").is(":checked");
+				var Mode1 = parseInt($("#hardwarecontent #hardwareparamsshelly #shellypollinterval").val());
+				if (!Mode1 || Mode1 < 1) Mode1 = 30;
+				var coiotQuery = ShellyGetCoiotQuery(
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotport").val(),
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotaddress").val(),
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotperiod").val(),
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotpeerport").val());
+				if (coiotQuery === null)
+					return;
+				$.ajax({
+					url: "json.htm?type=command&param=updatehardware&htype=" + hardwaretype +
+					"&loglevel=" + logLevel +
+					"&name=" + encodeURIComponent(name) +
+					"&username=" + encodeURIComponent(username) +
+					"&password=" + encodeURIComponent(shellyClearPassword ? "" : password) +
+					(shellyClearPassword ? "&clearpassword=true" : "") +
+					"&enabled=" + bEnabled +
+					"&idx=" + idx +
+					"&datatimeout=" + datatimeout +
+					"&Mode1=" + Mode1 + coiotQuery,
+					async: false,
+					dataType: 'json',
+					success: function (data) {
+						if (data.status == "ERR") {
+							ShowNotify(($.t('Problem updating hardware!')) + (data.message ? " " + $("<span>").text(data.message).html() : ""), 2500, true);
+							return;
+						}
+							RefreshHardwareTable();
 					},
 					error: function () {
 						ShowNotify($.t('Problem updating hardware!'), 2500, true);
@@ -2438,6 +2504,7 @@ define(['app'], function (app) {
 						return;
 					}
 					Mode2 = ensynchro;
+					Mode3 = $("#hardwarecontent #ownsetpointmethod").val();
 				}
 				$.ajax({
 					url: "json.htm?type=command&param=addhardware&htype=" + hardwaretype +
@@ -2908,15 +2975,19 @@ define(['app'], function (app) {
 			}
 			else if (text.indexOf("SolarEdge via Web") >= 0) {
 				var apikey = $("#hardwarecontent #divsolaredgeapi #apikey").val();
-				if (apikey == "") {
-					ShowNotify($.t('Please enter an API Key!'), 2500, true);
+				var oauthclientid = $("#hardwarecontent #divsolaredgeapi #oauthclientid").val();
+				var oauthclientsecret = $("#hardwarecontent #divsolaredgeapi #oauthclientsecret").val();
+				var oauthcode = $("#hardwarecontent #divsolaredgeapi #oauthcode").val();
+				if (apikey == "" && (oauthclientid == "" || oauthclientsecret == "")) {
+					ShowNotify($.t('Please enter a Fleet API Key, or an OAuth2 Client ID and Client Secret!'), 2500, true);
 					return;
 				}
 				var webusername = $("#hardwarecontent #divsolaredgeapi #webusername").val();
 				var webpassword = $("#hardwarecontent #divsolaredgeapi #webpassword").val();
 				var siteid = $("#hardwarecontent #divsolaredgeapi #siteid").val();
 				var polloptimizers = $("#hardwarecontent #divsolaredgeapi #polloptimizers").prop("checked") ? 1 : 0;
-				var extra = encodeURIComponent(webusername + "|" + siteid);
+				var pollinterval = Math.min(360, Math.max(15, parseInt($("#hardwarecontent #divsolaredgeapi #solaredgepollinterval").val()) || 15));
+				var extra = encodeURIComponent(webusername + "|" + siteid + "|" + btoa(oauthclientid) + "|" + btoa(oauthclientsecret) + "|" + btoa(oauthcode));
 
 				$.ajax({
 					url: "json.htm?type=command&param=addhardware&htype=" + hardwaretype +
@@ -2926,6 +2997,7 @@ define(['app'], function (app) {
 					"&password=" + encodeURIComponent(webpassword) +
 					"&extra=" + extra +
 					"&Mode1=" + polloptimizers +
+					"&Mode2=" + pollinterval +
 					"&enabled=" + bEnabled +
 					"&idx=" + idx +
 					"&datatimeout=" + datatimeout,
@@ -3178,6 +3250,41 @@ define(['app'], function (app) {
 					},
 					error: function () {
 						ShowNotify($.t('Problem updating hardware!'), 2500, true);
+					}
+				});
+			}
+			else if (text.indexOf("Shelly devices") >= 0) {
+				var username = $("#hardwarecontent #divlogin #username").val();
+				var password = $("#hardwarecontent #divlogin #password").val();
+				var Mode1 = parseInt($("#hardwarecontent #hardwareparamsshelly #shellypollinterval").val());
+				if (!Mode1 || Mode1 < 1) Mode1 = 30;
+				var coiotQuery = ShellyGetCoiotQuery(
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotport").val(),
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotaddress").val(),
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotperiod").val(),
+					$("#hardwarecontent #hardwareparamsshelly #shellycoiotpeerport").val());
+				if (coiotQuery === null)
+					return;
+				$.ajax({
+					url: "json.htm?type=command&param=addhardware&htype=" + hardwaretype +
+					"&loglevel=" + logLevel +
+					"&name=" + encodeURIComponent(name) +
+					"&username=" + encodeURIComponent(username) +
+					"&password=" + encodeURIComponent(password) +
+					"&enabled=" + bEnabled +
+					"&datatimeout=" + datatimeout +
+					"&Mode1=" + Mode1 + coiotQuery,
+					async: false,
+					dataType: 'json',
+					success: function (data) {
+						if (data.status == "ERR") {
+							ShowNotify(($.t('Problem adding hardware!')) + (data.message ? " " + $("<span>").text(data.message).html() : ""), 2500, true);
+							return;
+						}
+							RefreshHardwareTable();
+					},
+					error: function () {
+						ShowNotify($.t('Problem adding hardware!'), 2500, true);
 					}
 				});
 			}
@@ -4216,6 +4323,11 @@ define(['app'], function (app) {
 									HwTypeStr += ' <a href="#/Hardware/' + item.idx + '" class="label ' + lblStatus + ' btn-link">' + $.t("Setup") + '</a>';
 								}
 							}
+							else if (item.Type === 128) { // Mitsubishi WF-RAC
+								if (typeof item.version !== 'undefined' && item.version !== '') {
+									HwTypeStr += '<br>Version: ' + item.version;
+								}
+							}
 							else if (item.Type === 129) { // Matter
 								if (typeof item.version !== 'undefined' && item.version !== '') {
 									HwTypeStr += '<br>Version: ' + item.version;
@@ -4261,6 +4373,9 @@ define(['app'], function (app) {
 								HwTypeStr += ' ' + hardwareSetupLink;
 							}
 							else if (HwTypeStr.indexOf("BleBox") >= 0) {
+								HwTypeStr += ' ' + hardwareSetupLink;
+							}
+							else if (HwTypeStr.indexOf("Shelly devices") >= 0) {
 								HwTypeStr += ' ' + hardwareSetupLink;
 							}
 							else if (HwTypeStr.indexOf("MQTT Client") >= 0) {
@@ -4522,6 +4637,7 @@ define(['app'], function (app) {
 
 						UpdateHardwareParamControls();
 
+						$("#hardwarecontent #divlogin #password").removeAttr("placeholder");
 						$('#hardwarecontent #hardwareparamstable #enabled').prop('checked', (data["Enabled"] == "true"));
 						$('#hardwarecontent #hardwareparamstable #loglevelInfo').prop('checked', ((data["LogLevel"] & 1)!=0));
 						$('#hardwarecontent #hardwareparamstable #loglevelStatus').prop('checked', ((data["LogLevel"] & 2)!=0));
@@ -4570,7 +4686,17 @@ define(['app'], function (app) {
 							$("#hardwarecontent #hardwareparamssysfsgpio #sysfsdebounce").val(data["Mode2"]);
 						}
 						else if (data["Type"].indexOf("USB") >= 0 || data["Type"] == "Teleinfo EDF") {
-							$("#hardwarecontent #hardwareparamsserial #comboserialport").val(data["IntPort"]);
+							// The port this is set to may not be there to be listed just now, or may be one
+							// which we don't list. Offer it all the same: with none selected, saving sends
+							// an empty port, which the server either stores or refuses without saying so.
+							var serialCombo = $("#hardwarecontent #hardwareparamsserial #comboserialport");
+							var serialValue = data["IntPort"];
+							serialCombo.find("option.missingport").remove();
+							if (serialValue < 0 && data["Port"]) {
+								serialValue = "missing";
+								serialCombo.append($('<option />').addClass("missingport").attr('value', serialValue).text(data["Port"]));
+							}
+							serialCombo.val(serialValue);
 							if (data["Type"].indexOf("Evohome") >= 0) {
 								$("#hardwarecontent #divevohome #combobaudrateevohome").val(data["Mode1"]);
 								$("#hardwarecontent #divevohome #controllerid").val(data["Extra"]);
@@ -4685,6 +4811,7 @@ define(['app'], function (app) {
 									ensynchro = 5;
 								}
 								$("#hardwarecontent #hardwareparamsensynchro #ensynchro").val(ensynchro);
+								$("#hardwarecontent #ownsetpointmethod").val(parseInt(data["Mode3"]) === 7 ? "7" : "0");
 							}
 							else if (data["Type"].indexOf("eHouse") >= 0) {
 								$("#hardwarecontent #hardwareparamspollinterval #pollinterval").val(data["Mode1"]);
@@ -4784,6 +4911,7 @@ define(['app'], function (app) {
 							$("#hardwarecontent #hardwareparamssolaredgeapi #apikey").val(data["Username"]);
 							$("#hardwarecontent #hardwareparamssolaredgeapi #webpassword").val(data["Password"]);
 							$("#hardwarecontent #hardwareparamssolaredgeapi #polloptimizers").prop('checked', parseInt(data["Mode1"]) != 0);
+							$("#hardwarecontent #hardwareparamssolaredgeapi #solaredgepollinterval").val(parseInt(data["Mode2"]) > 0 ? parseInt(data["Mode2"]) : 15);
 							var extra = data["Extra"] || "";
 							var parts = extra.split("|");
 							if (parts.length >= 1) {
@@ -4792,6 +4920,14 @@ define(['app'], function (app) {
 							if (parts.length >= 2) {
 								$("#hardwarecontent #hardwareparamssolaredgeapi #siteid").val(parts[1]);
 							}
+							if (parts.length >= 3 && parts[2] !== "") {
+								$("#hardwarecontent #hardwareparamssolaredgeapi #oauthclientid").val(atob(parts[2]));
+							}
+							if (parts.length >= 4 && parts[3] !== "") {
+								$("#hardwarecontent #hardwareparamssolaredgeapi #oauthclientsecret").val(atob(parts[3]));
+							}
+							// parts[4] (the one-time authorization code) is intentionally never restored here:
+							// it's cleared server-side once exchanged, and left blank means "already authorized".
 						}
 						else if (data["Type"].indexOf("Nest Th") >= 0 && data["Type"].indexOf("OAuth") >= 0) {
 							$("#hardwarecontent #hardwareparamsnestoauthapi #apikey").val(data["Username"]);
@@ -4825,6 +4961,22 @@ define(['app'], function (app) {
 							$("#hardwarecontent #hardwareparamsmercedes #defaultinterval").val(data["Mode1"]);
 							$("#hardwarecontent #hardwareparamsmercedes #activeinterval").val(data["Mode2"]);
 							$("#hardwarecontent #hardwareparamsmercedes #comboallowwakeup").val(data["Mode3"]);
+						}
+						else if (data["Type"].indexOf("Shelly devices") >= 0) {
+							var shellyPoll = parseInt(data["Mode1"]);
+							if (!shellyPoll || shellyPoll < 1) shellyPoll = 30;
+							$("#hardwarecontent #hardwareparamsshelly #shellypollinterval").val(shellyPoll);
+							var shellyPeriod = parseInt(data["Mode2"]);
+							$("#hardwarecontent #hardwareparamsshelly #shellycoiotport").val(parseInt(data["Port"]) || 0);
+							$("#hardwarecontent #hardwareparamsshelly #shellycoiotaddress").val(data["Address"] || '');
+							$("#hardwarecontent #hardwareparamsshelly #shellycoiotperiod").val(shellyPeriod > 0 ? shellyPeriod : ShellyCoiot.DEFAULT_PERIOD);
+							$("#hardwarecontent #hardwareparamsshelly #shellycoiotpeerport").val(parseInt(data["Mode3"]) || 0);
+							$("#hardwarecontent #divlogin #username").val(data["Username"]);
+							$("#hardwarecontent #divlogin #password").val('');
+							if (data["Password"]) {
+								$("#hardwarecontent #divlogin #password").attr("placeholder", $.t("(stored)"));
+							}
+							$("#hardwarecontent #hardwareparamsshelly #shellyclearpassword").prop("checked", false);
 						}
 						else if (data["Type"].indexOf("Satel Integra") >= 0) {
 							$("#hardwarecontent #hardwareparamspollinterval #pollinterval").val(data["Mode1"]);
@@ -5032,6 +5184,7 @@ define(['app'], function (app) {
 				camera_RWA :				'read_camera write_camera access_camera',
 				doorbell_RWA :				'read_doorbell write_doorbell access_doorbell',
 				presence_RWA :				'read_presence write_presence access_presence',
+				cameraextnoc2_RWA :			'read_cameraextnoc2 write_cameraextnoc2 access_cameraextnoc2',
 				carbonmonoxidedetector_RW :	'read_carbonmonoxidedetector write_carbonmonoxidedetector',
 				smokedetector_RW :			'read_smokedetector write_smokedetector',
 				homecoach_RW :				'read_homecoach write_homecoach',
@@ -5354,6 +5507,51 @@ define(['app'], function (app) {
 			updateGroupVisibility();
 		}
 
+		var PluginDeviceList = null;
+
+		FillPluginDevicePickers = function ($table) {
+			var $pickers = $table.find("select.plugin-device-picker");
+			if ($pickers.length === 0)
+				return;
+			if (PluginDeviceList === null) {
+				$.ajax({
+					url: "json.htm?type=command&param=getdevices&order=Name&displayhidden=1",
+					async: false,
+					dataType: 'json',
+					success: function (data) {
+						PluginDeviceList = data.result || [];
+					},
+					error: function () {
+						PluginDeviceList = [];
+					}
+				});
+			}
+			var matches = function (d, filter) {
+				var t = d.Type || "";
+				var st = d.SubType || "";
+				if (filter === "kwh") {
+					return (t === "General" && (st === "kWh" || st === "Managed Counter") && (d.SwitchTypeVal === 0 || d.SwitchTypeVal === 4)) ||
+						(t.indexOf("Meter") >= 0 && (d.SwitchTypeVal === 0 || d.SwitchTypeVal === 4)) ||
+						(t === "General" && st === "kWh");
+				}
+				if (filter === "gas")
+					return t.indexOf("Meter") >= 0 && d.SwitchTypeVal === 1;
+				if (filter === "temp")
+					return t.indexOf("Temp") >= 0;
+				return true;
+			};
+			$pickers.each(function () {
+				var $select = $(this);
+				var filter = $select.attr("data-device-filter") || "";
+				$.each(PluginDeviceList, function (i, d) {
+					if (!matches(d, filter))
+						return;
+					var typeStr = (d.SubType && d.SubType !== d.Type) ? d.Type + "/" + d.SubType : d.Type;
+					$select.append($("<option />").val(d.idx).text(d.Name + " (" + d.idx + (typeStr ? ", " + typeStr : "") + ")"));
+				});
+			});
+		};
+
 		CollectPluginSettings = function (selector) {
 			var reservedFields = ["address", "port", "serialport", "username", "password", "extra", "mode1", "mode2", "mode3", "mode4", "mode5", "mode6"];
 			var pluginSettings = {};
@@ -5409,6 +5607,7 @@ define(['app'], function (app) {
 			$("#hardwarecontent #divratelimitp1").hide();
 			$("#hardwarecontent #divkeyp1p1").hide();
 			$("#hardwarecontent #divensynchro").hide();
+			$("#hardwarecontent #divownsetpointmethod").hide();
 			$("#hardwarecontent #divlocation").hide();
 			$("#hardwarecontent #divphilipshue").hide();
 			$("#hardwarecontent #divwinddelen").hide();
@@ -5446,6 +5645,7 @@ define(['app'], function (app) {
 			$("#hardwarecontent #divlogin").hide();
 			$("#hardwarecontent #divhttppoller").hide();
 			$("#hardwarecontent #divenocean").hide();
+			$("#hardwarecontent #divshelly").hide();
 
 			// Handle plugins 1st because all the text indexof logic below will have unpredictable impacts for plugins
 			// Python Plugins have the plugin name, not the hardware type id, as the value
@@ -5610,6 +5810,8 @@ define(['app'], function (app) {
 						else if (text.indexOf("MyHome OpenWebNet with LAN interface") >= 0) {
 							$("#hardwarecontent #divratelimitp1").show();
 							$("#hardwarecontent #divensynchro").show();
+							$("#hardwarecontent #divownsetpointmethod").show();
+							$("#hardwarecontent #ownsetpointmethod").val("0");
 							$("#hardwarecontent #hardwareparamsremote #tcpport").val(20000);
 							$("#hardwarecontent #hardwareparamsratelimitp1 #ratelimitp1").val(0);
 							$("#hardwarecontent #hardwareparamsensynchro #ensynchro").val(0);
@@ -5768,6 +5970,19 @@ define(['app'], function (app) {
 				$("#hardwarecontent #divlogin #username").val("operator")
 				$("#hardwarecontent #divlogin #password").val("operator")
 				$("#hardwarecontent #divlogin").show();
+			}
+			else if (text.indexOf("Shelly devices") >= 0) {
+				$("#hardwarecontent #divlogin").show();
+				$("#hardwarecontent #divshelly").show();
+				var shellypoll = parseInt($("#hardwarecontent #hardwareparamsshelly #shellypollinterval").val());
+				if (!shellypoll || shellypoll < 1) {
+					$("#hardwarecontent #hardwareparamsshelly #shellypollinterval").val(30);
+				}
+				$("#hardwarecontent #hardwareparamsshelly #shellycoiotport").val(0);
+				$("#hardwarecontent #hardwareparamsshelly #shellycoiotaddress").val("");
+				$("#hardwarecontent #hardwareparamsshelly #shellycoiotperiod").val(15);
+				$("#hardwarecontent #hardwareparamsshelly #shellycoiotpeerport").val(0);
+				$("#hardwarecontent #hardwareparamsshelly #shellyclearpassword").prop("checked", false);
 			}
 			else if (text.indexOf("Matter") >= 0) {
 				$("#hardwarecontent #divremote").show();
@@ -6009,6 +6224,10 @@ define(['app'], function (app) {
 										var checked = (typeof (param.default) != "undefined" && param.default === "true") ? ' checked' : '';
 										PluginParams += '<td><input type="checkbox" id="' + escapeHtml(param.field) + '"' + checked + ' /><label for="' + escapeHtml(param.field) + '"></label></td>';
 									}
+									else if (paramType === "device") {
+										// Filled with the Domoticz devices after the table is in the page
+										PluginParams += '<td><select id="' + escapeHtml(param.field) + '" data-device-filter="' + escapeHtml((typeof (param.filter) != "undefined") ? param.filter : "") + '" style="width:' + escapeHtml(paramWidth) + '" class="combobox ui-corner-all plugin-device-picker"><option value="">-</option></select></td>';
+									}
 									else if (paramType === "number") {
 										var minAttr = (typeof (param.min) != "undefined") ? ' min="' + escapeHtml(param.min) + '"' : '';
 										var maxAttr = (typeof (param.max) != "undefined") ? ' max="' + escapeHtml(param.max) + '"' : '';
@@ -6087,6 +6306,7 @@ define(['app'], function (app) {
 								}
 								PluginParams += '</table>';
 								$("#divpythonplugin").append(PluginParams);
+								FillPluginDevicePickers($("#divpythonplugin").children("table").last());
 							}
 							$("#hardwareparamstable #combotype").append(option);
 							idx++;

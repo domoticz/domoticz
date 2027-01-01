@@ -37,6 +37,48 @@ Two things it is careful about, both of which produce false results if ignored:
 It also probes the request-size limits, HTTP keep-alive behaviour, and the
 authenticated WebSocket API.
 
+### WebSocket closing
+
+`python/test_websocket_close.py` checks when the server closes the live WebSocket, with which status code, and when it must keep it open (`python test/python/test_websocket_close.py msbuild/x64/Debug/domoticz.exe`, about two minutes).
+
+### Barometer history scale
+
+`python/test_barometer.py` checks that every barometer device type shows the
+same hPa in the device list, the day graph, the week graph and the month graph,
+also after all database upgrade steps have run. Temp+Hum+Baro sensors other
+than THBFloat store plain hPa and every other barometer type stores hPa * 10,
+so an upgrade step that rescales the history has to know the device type; this
+test fails on one that does not.
+
+```
+python test/python/test_barometer.py msbuild/x64/Debug/domoticz.exe
+```
+
+It starts its own Domoticz with a throwaway database (same single-instance
+caveat as above) and takes about two minutes, because it waits for Domoticz to
+write the short log.
+
+### P1 smart meter totals
+
+`python/test_p1_meter.py` plays telegrams to the "P1 Smart Meter with LAN
+interface" hardware and checks that the stored counters and the shown usage and
+delivery match the meter. It covers meters that send a counter per tariff
+(Netherlands, Belgium), only the total (Luxembourg) or both (Hungary,
+Lithuania), meters that send Wh and W instead of kWh and kW (Austria) and meters
+that use OBIS channel 1 (Switzerland). One case is a complete Hungarian telegram
+with its long text message. It also checks the reception (several telegrams in one
+block, oversized and damaged ones), the M-Bus meters behind a heat meter and
+encrypted telegrams (needs the `cryptography` package, skipped without it). It also
+covers the Belgian tariff names and capacity tariff, water and heat meter devices
+and a large jump of a counter.
+
+```
+python test/python/test_p1_meter.py msbuild/x64/Debug/domoticz.exe
+```
+
+It starts its own Domoticz with a throwaway database (same single-instance
+caveat as above) and takes less than a minute.
+
 ### Device calibration (AddjValue/AddjMulti)
 
 `python/test_calibration.py` proves whether calibration offsets (the device
@@ -124,6 +166,20 @@ uncalibrated push purely to make every device visible, then set calibration
 and push a second time. Skipping that first push makes the barometer, the
 device this test cares most about, permanently invisible.
 
+### MQTT kWh counters
+
+`python/test_mqtt_kwh_counter.py` checks that a kWh total survives what a
+restarting device sends: 0, counting from 0, its old total again, one bogus
+value, a value retained on the broker, with and without a Domoticz restart in
+between. It needs no MQTT broker or extra packages.
+
+```
+python test/python/test_mqtt_kwh_counter.py msbuild/x64/Debug/domoticz.exe
+```
+
+`--slow` also waits five minutes between the two readings that confirm a reset.
+As with the other tests, no other Domoticz instance may be running.
+
 ### Command rights
 
 `python/test_command_rights.py` guards the minimum user rights of the JSON
@@ -158,6 +214,30 @@ When a command is added or its level changes, set the level on its
 `RegisterCommandCode` line and add or update its entry in
 `python/command_rights.json` (`viewer`, `user` or `admin`), so the change shows
 up in review.
+
+### Shelly (native integration)
+
+`python/mini_shelly_server.py` is a stdlib-only mock Shelly device that replays a recorded device (a fixture in
+`python/shelly_fixtures/`): Gen2+ RPC over HTTP and WebSocket (with `NotifyStatus` push and optional SHA-256
+digest auth), and Gen1 REST (optional basic auth). It can run on its own
+(`python test/python/mini_shelly_server.py 2pm_gen3_cover --port 8099 -v`, `--list` shows the fixtures) and is
+used by two pytest files:
+
+```
+pytest test/python/test_shelly_fixtures.py       # fixtures and mock only, needs no Domoticz
+pytest test/python/test_shelly_integration.py    # scratch Domoticz + mocks, about one minute
+```
+
+The integration test starts its own Domoticz on port 8097 (`SHELLY_TEST_PORT`) with a throwaway database, adds
+Shelly hardware and the mock devices (all on 127.0.0.1, no real device is contacted) and checks the created
+devices, a command reaching the mock, a pushed and a polled status update, authentication (right and wrong
+password) and the stability of the devices across a restart. It finds `msbuild/x64/Debug/domoticz.exe` itself or
+uses `DOMOTICZ_EXE`, and skips when there is no executable. Tests marked `xfail` record known gaps of the driver.
+
+The Gen2+ fixtures `2pm_gen3_cover`, `pro_3em`, `duo_bulb_gen3`, `wall_display_xl`, `presence_gen4` and
+`st802_gen3` are copied unchanged from the Home Assistant Shelly test fixtures (Apache License 2.0). The Gen1
+fixtures (`shelly_em_gen1`, `shelly_ht_gen1`, `shelly_1pm_gen1`, `rgbw2`) are hand written from the Gen1 API
+documentation. A fixture is `{"config", "shelly", "status"}` (Gen2+) or `{"shelly", "settings", "status"}` (Gen1).
 
 ## Unit testing
 

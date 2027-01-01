@@ -3,6 +3,8 @@
 #include "../ASyncSerial.h"
 #include <boost/asio.hpp>
 #include <ctime>
+#include <memory>
+#include <mutex>
 
 namespace Plugins {
 
@@ -24,12 +26,26 @@ namespace Plugins {
 
 		CConnection *	m_pConnection;
 
+		// Guards socket teardown against a write posted to the ASIO thread.
+		// handleWrite (TCP/TLS) posts the socket write to the shared ASIO thread,
+		// but the transport can be deleted on the plugin thread before that write
+		// runs. The posted write takes this mutex and checks alive before touching
+		// the socket, and the destructor takes it to clear alive and free the socket,
+		// so a queued write can never dereference a freed socket. It lives in a
+		// shared_ptr so the posted write keeps it valid after the transport is gone.
+		struct _tTransportState
+		{
+			std::mutex	mutex;
+			bool		alive{ true };
+		};
+		std::shared_ptr<_tTransportState>	m_pState;
+
 	protected:
 		boost::asio::steady_timer *m_Timer;
 		virtual void configureTimeout();
 
 	      public:
-		CPluginTransport(int HwdID, CConnection *pConnection) : m_HwdID(HwdID), m_pConnection(pConnection), m_bDisconnectQueued(false), m_bConnecting(false), m_bConnected(false), m_iTotalBytes(0), m_tLastSeen(0), m_Timer(NULL)
+		CPluginTransport(int HwdID, CConnection *pConnection) : m_HwdID(HwdID), m_pConnection(pConnection), m_bDisconnectQueued(false), m_bConnecting(false), m_bConnected(false), m_iTotalBytes(0), m_tLastSeen(0), m_pState(std::make_shared<_tTransportState>()), m_Timer(NULL)
 	  {
 		  Py_INCREF(m_pConnection);
 	  };
@@ -42,6 +58,19 @@ namespace Plugins {
 		virtual	bool	handleDisconnect() { return false; };
 		virtual ~CPluginTransport()
 		{
+			// Mark the transport dead and tear down the timer under the lock so a
+			// timer handler still queued on the ASIO thread bails out instead of
+			// using freed memory. Also deletes the timer, which was otherwise leaked.
+			{
+				std::lock_guard<std::mutex> lock(m_pState->mutex);
+				m_pState->alive = false;
+				if (m_Timer)
+				{
+					m_Timer->cancel();
+					delete m_Timer;
+					m_Timer = nullptr;
+				}
+			}
 			Py_DECREF(m_pConnection);
 		}
 

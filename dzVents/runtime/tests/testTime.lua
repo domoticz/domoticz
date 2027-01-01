@@ -1877,6 +1877,18 @@ end)
 					assert.is_false(t.ruleIsOnDate('on 1/2, 20/5-22/5, 1/11-2/11'))
 				end)
 
+				it('should return true when in range over new year', function()
+					for _, date in ipairs({ '2017-11-15', '2017-11-30', '2017-12-01', '2017-12-31', '2018-01-01', '2018-01-31', '2018-02-10' }) do
+						assert.is_true(Time(date .. ' 02:04:00').ruleIsOnDate('on 15/11-10/2'))
+					end
+				end)
+
+				it('should return false when not in range over new year', function()
+					for _, date in ipairs({ '2017-02-11', '2017-03-01', '2017-06-20', '2017-10-31', '2017-11-14' }) do
+						assert.is_false(Time(date .. ' 02:04:00').ruleIsOnDate('on 15/11-10/2'))
+					end
+				end)
+
 				it('should return nil if rule is not there', function()
 					local t = Time('2017-06-05 02:04:00') -- week 23
 					assert.is_nil(t.ruleIsOnDate('iek 23'))
