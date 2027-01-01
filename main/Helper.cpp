@@ -366,6 +366,16 @@ void stdlower_utf8(std::string& inoutstring)
 			lower = cp + 1;
 		else if ((cp >= 0x391 && cp <= 0x3A1) || (cp >= 0x3A3 && cp <= 0x3AB))
 			lower = cp + 0x20;
+		else if (cp == 0x386)
+			lower = 0x3AC; // Ά -> ά
+		else if (cp >= 0x388 && cp <= 0x38A)
+			lower = cp + 0x25; // Έ Ή Ί -> έ ή ί
+		else if (cp == 0x38C)
+			lower = 0x3CC; // Ό -> ό
+		else if (cp >= 0x38E && cp <= 0x38F)
+			lower = cp + 0x3F; // Ύ Ώ -> ύ ώ
+		else if (cp == 0x3C2)
+			lower = 0x3C3; // final sigma ς folds to σ, so ΟΣ matches ος
 		else if (cp >= 0x400 && cp <= 0x40F)
 			lower = cp + 0x50;
 		else if (cp >= 0x410 && cp <= 0x42F)
