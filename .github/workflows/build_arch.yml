@@ -153,7 +153,7 @@ jobs:
         run: |
           export PATH=/usr/local/bin:$PATH;
           cd /build/src
-          chown -R $(whoami): /build/src
+          chown -R $(whoami): /build/src || true
           cmake -DCMAKE_BUILD_TYPE=Release CMakeLists.txt
           make
 
