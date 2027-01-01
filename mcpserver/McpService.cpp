@@ -2861,7 +2861,7 @@ namespace mcp		// Model Context Protocol
 
 		// Build lowercase partial for case-insensitive prefix matching
 		std::string sPartialLower = sPartial;
-		stdlower(sPartialLower);
+		stdlower_utf8(sPartialLower);
 
 		// Query rows: vector of strings (display value)
 		std::vector<std::string> candidates;
@@ -3025,7 +3025,7 @@ namespace mcp		// Model Context Protocol
 		for (const auto &candidate : candidates)
 		{
 			std::string candidateLower = candidate;
-			stdlower(candidateLower);
+			stdlower_utf8(candidateLower);
 			if (sPartialLower.empty() || (candidateLower.size() >= sPartialLower.size() && candidateLower.substr(0, sPartialLower.size()) == sPartialLower))
 				matches.push_back(candidate);
 		}
@@ -3395,7 +3395,7 @@ namespace mcp		// Model Context Protocol
 
 		// Lowercase the query for case-insensitive matching
 		std::string sQueryLower = sQuery;
-		stdlower(sQueryLower);
+		stdlower_utf8(sQueryLower);
 
 		Json::Value jsonDevices;
 		std::string sUsed = "true";
@@ -3411,18 +3411,18 @@ namespace mcp		// Model Context Protocol
 					continue;
 				std::string sName = device["Name"].asString();
 				std::string sNameLower = sName;
-				stdlower(sNameLower);
+				stdlower_utf8(sNameLower);
 				bool bMatch = (sNameLower.find(sQueryLower) != std::string::npos);
 				if (!bMatch && device.isMember("Type"))
 				{
 					std::string sTypeLower = device["Type"].asString();
-					stdlower(sTypeLower);
+					stdlower_utf8(sTypeLower);
 					bMatch = (sTypeLower.find(sQueryLower) != std::string::npos);
 				}
 				if (!bMatch && device.isMember("SubType"))
 				{
 					std::string sSubTypeLower = device["SubType"].asString();
-					stdlower(sSubTypeLower);
+					stdlower_utf8(sSubTypeLower);
 					bMatch = (sSubTypeLower.find(sQueryLower) != std::string::npos);
 				}
 				if (!bMatch)
