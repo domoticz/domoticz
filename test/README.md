@@ -166,6 +166,20 @@ uncalibrated push purely to make every device visible, then set calibration
 and push a second time. Skipping that first push makes the barometer, the
 device this test cares most about, permanently invisible.
 
+### MQTT kWh counters
+
+`python/test_mqtt_kwh_counter.py` checks that a kWh total survives what a
+restarting device sends: 0, counting from 0, its old total again, one bogus
+value, a value retained on the broker, with and without a Domoticz restart in
+between. It needs no MQTT broker or extra packages.
+
+```
+python test/python/test_mqtt_kwh_counter.py msbuild/x64/Debug/domoticz.exe
+```
+
+`--slow` also waits five minutes between the two readings that confirm a reset.
+As with the other tests, no other Domoticz instance may be running.
+
 ### Command rights
 
 `python/test_command_rights.py` guards the minimum user rights of the JSON

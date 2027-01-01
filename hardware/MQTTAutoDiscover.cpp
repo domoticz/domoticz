@@ -2415,6 +2415,8 @@ void MQTTAutoDiscover::handle_auto_discovery_sensor_message(const struct mosquit
 			}
 		}
 		pSensor->last_value = szValue;
+		pSensor->value_seq++;
+		pSensor->bValueRetained = message->retain;
 		pSensor->last_received = mytime(nullptr);
 		pSensor->last_topic = topic;
 		pSensor->bIsJSON = bIsJSON;
@@ -2703,18 +2705,39 @@ bool MQTTAutoDiscover::GuessSensorTypeValue(_tMQTTASensor* pSensor, uint8_t& dev
 		else if (szUnit == "wm")
 			multiply = 1.0 / 60.0;
 
-		bool bTotalIncreasing = (pSensor->state_class == "total_increasing");
+		// "total" may go down (a net meter), "total_increasing" only goes up; both can be reset by a restart
+		const bool bMayDecrease = (pSensor->state_class == "total");
 
 		double dkWh = atof(pSensor->last_value.c_str());
 
-		if (bTotalIncreasing)
+		if (bMayDecrease || (pSensor->state_class == "total_increasing"))
 		{
 			// CounterHelper always works in kWh. Convert to kWh regardless of the sensor's
 			// native unit before passing in, then convert the combined total back.
 			// (For kWh sensors multiply=1000, so the round-trip is a no-op.)
-			double dkWh_kwh = dkWh * multiply / 1000.0;
-			dkWh_kwh = m_kwh_counter_helper[pSensor->unique_id].CheckTotalCounter(this, pSensor->unique_id, 1, dkWh_kwh);
-			dkWh = dkWh_kwh * 1000.0 / multiply;
+			if (pSensor->counted_seq != pSensor->value_seq)
+			{
+				const double dkWh_kwh = dkWh * multiply / 1000.0;
+				CounterHelper& helper = m_kwh_counter_helper[pSensor->unique_id];
+				helper.SetMayDecrease(bMayDecrease);
+				pSensor->counted_total = pSensor->bValueRetained
+					? helper.PeekTotalCounter(this, pSensor->unique_id, 1, dkWh_kwh)
+					: helper.CheckTotalCounter(this, pSensor->unique_id, 1, dkWh_kwh);
+				pSensor->counted_seq = pSensor->value_seq;
+			}
+			dkWh = pSensor->counted_total * 1000.0 / multiply;
+		}
+		else if (dkWh == 0)
+		{
+			// a meter that restarts can report 0 for a while: keep the total we have
+			auto result = m_sql.safe_query("SELECT sValue FROM DeviceStatus WHERE (HardwareID==%d) AND (DeviceID=='%q') AND (Unit==%d) AND (Type==%d) AND (SubType==%d)",
+				m_HwdID, pSensor->unique_id.c_str(), pSensor->devUnit, devType, subType);
+			if (!result.empty())
+			{
+				const size_t pos = result[0][0].find(';');
+				if (pos != std::string::npos)
+					dkWh = atof(result[0][0].c_str() + pos + 1) / multiply;
+			}
 		}
 		pSensor->prev_value = dkWh;
 		double dUsage = 0;

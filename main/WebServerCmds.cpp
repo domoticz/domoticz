@@ -6008,15 +6008,26 @@ namespace http
 		}
 
 		// A driver that tracks a kWh total keeps it in memory (CounterHelper, EnphaseAPI) and would write the
-		// old value back over a correction, so it has to start again from the database
-		static void RestartKwhHardware(const uint64_t idx, std::vector<std::string>& results)
+		// old value back over a correction. It is stopped before the database is changed and started again
+		// afterwards, but only when there is something to correct.
+		static bool FixKwhSpikes(const uint64_t idx, const double max_daily_kwh, std::vector<std::string>& results)
 		{
-			auto result = m_sql.safe_query("SELECT HardwareID, Type, SubType FROM DeviceStatus WHERE ID='%" PRIu64 "'", idx);
-			if (result.empty() || atoi(result[0][1].c_str()) != pTypeGeneral || atoi(result[0][2].c_str()) != sTypeKwh)
-				return;
-			m_mainworker.RemoveDomoticzHardware(atoi(result[0][0].c_str()));
-			if (m_mainworker.RestartHardware(result[0][0]))
+			std::string hardwareID;
+			std::vector<std::string> found;
+			m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, true, found);
+			if (CountFixedSpikes(found) > 0)
+			{
+				auto result = m_sql.safe_query("SELECT HardwareID, Type, SubType FROM DeviceStatus WHERE ID='%" PRIu64 "'", idx);
+				if (!result.empty() && atoi(result[0][1].c_str()) == pTypeGeneral && atoi(result[0][2].c_str()) == sTypeKwh)
+				{
+					hardwareID = result[0][0];
+					m_mainworker.RemoveDomoticzHardware(atoi(hardwareID.c_str()));
+				}
+			}
+			const bool ok = m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, false, results);
+			if (!hardwareID.empty() && m_mainworker.RestartHardware(hardwareID))
 				results.push_back("Hardware restarted to reload CounterHelper from corrected values");
+			return ok;
 		}
 
 		void CWebServer::Cmd_FixKwhCounterSpikes(WebEmSession& session, const request& req, Json::Value& root)
@@ -6056,9 +6067,7 @@ namespace http
 			bool dry_run = (request::findValue(&req, "dryrun") == "1");
 
 			std::vector<std::string> results;
-			bool ok = m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, dry_run, results);
-			if (ok && !dry_run && CountFixedSpikes(results) > 0)
-				RestartKwhHardware(idx, results);
+			const bool ok = dry_run ? m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, true, results) : FixKwhSpikes(idx, max_daily_kwh, results);
 
 			root["status"] = ok ? "OK" : "ERR";
 			root["dryrun"] = dry_run;
@@ -7723,15 +7732,11 @@ namespace http
 			// Uses auto-detected threshold (0.0 = 100x median daily usage).
 			// Non-kWh devices are silently skipped by FixKwhCounterSpikes.
 			std::vector<std::string> spikeResults;
-			m_sql.FixKwhCounterSpikes(idx, 0.0, false, spikeResults);
+			FixKwhSpikes(idx, 0.0, spikeResults);
 			const int spikesFixed = CountFixedSpikes(spikeResults);
 
 			bool changed = CKWHStats::RemoveSpikeStats(idx);
 			int pricesFixed = m_sql.SanitizeCalendarData(idx);
-
-			// Only when spikes were actually corrected in the DB
-			if (spikesFixed > 0)
-				RestartKwhHardware(idx, spikeResults);
 
 			root["changed"] = changed || (pricesFixed > 0) || (spikesFixed > 0);
 			root["kwhStatsFixed"] = changed;

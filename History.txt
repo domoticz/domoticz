@@ -34,6 +34,9 @@ Version 2026.xxxx
 - Fixed: Floorplan editor, devices could not be moved after a page reload, and a Text device with a hidden icon not at all (#7280)
 - Fixed: MCP, a device on disabled hardware was found by idx but not by name (#7281)
 - Fixed: the dashboard stayed empty on phones
+- Fixed: kWh meters, a device that restarts (for example after a firmware update) could leave a large negative or positive spike in the history: a low reading is no longer stored because the next one came late, MQTT Auto Discovery no longer counts the same reading twice when a power or temperature message arrives, a restored total undoes the reset, a sensor with state_class 'total' is protected too (a fall to less than half is a restart, smaller decreases of a net meter pass), and other meters ignore a reading of 0
+- Fixed: repairing kWh spikes with fixkwhcounterspikes restarts the hardware, so the next reading no longer brings the old total back
+- Fixed: the 1 week view of the month and year graphs showed an empty day for tomorrow
 - Fixed: 1-Wire (kernel) no longer keeps reporting the last temperature when a sensor cannot be read, ignores all-zero readings of a shorted data line, and finds sensors connected after the start
 - Fixed: adding or removing a roomplan on a switch edit page no longer reloads the page and loses unsaved changes
 - Fixed: the English labels that showed as internal names are readable again

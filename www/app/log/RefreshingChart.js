@@ -488,7 +488,9 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                             var shortLogDays = (self.$scope.$root.config.FiveMinuteHistoryDays || 1);
                             windowStart = now - shortLogDays * 86400 * 1000;
                         } else { // month, year
-                            var d = new Date(now); d.setHours(23, 59, 59, 999);
+                            // daily points sit on midnight and the chart adds half a day around bars,
+                            // so ending later than today's point shows tomorrow
+                            var d = new Date(now); d.setHours(0, 0, 0, 0);
                             windowEnd = d.getTime();
                         }
 
@@ -534,10 +536,14 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
 
                         if (!hasMissingData) return;
 
+                        // bars are centred on their day and take half a day on each side, lines do not
+                        const hasBars = xAxis.series.some(function (series) { return series.type === 'column' && series.visible; });
+                        const halfDay = hasBars && (self.range === 'month' || self.range === 'year') ? 12 * 3600 * 1000 : 0;
+
                         xAxis.addPlotBand({
                             id: 'missing-data-indicator',
-                            from: dataMax,
-                            to: windowEnd,
+                            from: dataMax + halfDay,
+                            to: windowEnd + halfDay,
                             color: 'rgba(255, 80, 80, 0.15)',
                             zIndex: 3
                         });
@@ -844,7 +850,9 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
 					cLabel = $.t('Week');
 				else
 					cLabel += $.t('Days');
-                zoom(addDays(right, -days), right, $.t('Last') + ' ' + cLabel);
+                // month and year graphs hold one point a day: both ends of the window are a day shown
+                const daily = self.range === 'month' || self.range === 'year';
+                zoom(addDays(right, daily && days > 1 ? 1 - days : -days), right, $.t('Last') + ' ' + cLabel);
 
                 function addDays(right, days) {
                     const leftDate = new Date(right);
@@ -868,7 +876,9 @@ define(['lodash', 'Base', 'DomoticzBase', 'DataLoader', 'ChartLoader', 'ChartZoo
                     const leftDate = new Date(right);
                     leftDate.setDate(leftDate.getDate() + 1);
                     leftDate.setMonth(leftDate.getMonth() + months);
-                    leftDate.setDate(leftDate.getDate() - 1);
+                    // with one point a day both ends are a day shown, as in zoomDays
+                    if (self.range !== 'month' && self.range !== 'year')
+                        leftDate.setDate(leftDate.getDate() - 1);
                     return leftDate.getTime();
                 }
             }

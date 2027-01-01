@@ -183,6 +183,12 @@ class MQTTAutoDiscover : public MQTT
 		time_t last_received = 0;
 		std::string last_value;
 		double prev_value = 0;
+		// a kWh total(_increasing) reading goes through the counter helper once, not again when another
+		// sensor of the device makes us process the same value
+		uint32_t value_seq = 0;
+		uint32_t counted_seq = 0;
+		double counted_total = 0; // kWh
+		bool bValueRetained = false;
 		std::string last_topic;
 		bool bIsJSON = false;
 		bool bIsNull = false;
