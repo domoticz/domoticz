@@ -2865,7 +2865,7 @@ namespace mcp		// Model Context Protocol
 
 		// Query rows: vector of strings (display value)
 		std::vector<std::string> candidates;
-		// When true the candidates are already filtered (e.g. via SQL LIKE), skip the prefix pass.
+		// When true the candidates are already filtered (substring match below), skip the prefix pass.
 		bool bAlreadyFiltered = false;
 
 		if (sRefType == "ref/prompt")
@@ -2947,7 +2947,7 @@ namespace mcp		// Model Context Protocol
 		else if (sRefType == "ref/tool")
 		{
 			int bToolReportedTotal = 0;
-			auto loadLikeRows = [&](const std::vector<std::vector<std::string>> &rows) -> bool {
+			auto loadFilteredRows = [&](const std::vector<std::vector<std::string>> &rows) -> bool {
 				bool overflow = (rows.size() > 20);
 				int limit = overflow ? 20 : static_cast<int>(rows.size());
 				for (int i = 0; i < limit; ++i)
@@ -2957,25 +2957,42 @@ namespace mcp		// Model Context Protocol
 				return overflow;
 			};
 
+			// SQL LIKE only ignores case for ASCII, so match the partial
+			// in C++ with stdlower_utf8 on both sides (KÜ matches Küche).
+			// Keeps the ORDER BY Name order and stops at 21 rows so the
+			// loader above can report hasMore past the 20-value limit.
+			auto filterByPartial = [&](std::vector<std::vector<std::string>> rows) {
+				std::vector<std::vector<std::string>> filtered;
+				for (const auto &row : rows)
+				{
+					std::string sNameLower = row[0];
+					stdlower_utf8(sNameLower);
+					if (sPartialLower.empty() || (sNameLower.find(sPartialLower) != std::string::npos))
+						filtered.push_back(row);
+					if (filtered.size() >= 21)
+						break;
+				}
+				return filtered;
+			};
+
 			bool bToolHasMore = false;
 			if (sArgName == "name")
 			{
-				// No SQL LIMIT: the share filter runs after the query, then the list is cut to 21
-				auto rows = m_sql.safe_query("SELECT Name, ID FROM DeviceStatus WHERE Name LIKE '%%%q%%' ORDER BY Name", sPartial.c_str());
+				// No SQL LIKE/LIMIT: the shared-device filter and the UTF-8
+				// substring match run in C++ after the query, cut to 21 rows
+				auto rows = m_sql.safe_query("SELECT Name, ID FROM DeviceStatus ORDER BY Name");
 				McpFilterDeviceRows(rows, 1);
-				if (rows.size() > 21)
-					rows.resize(21);
-				bToolHasMore = loadLikeRows(rows);
+				bToolHasMore = loadFilteredRows(filterByPartial(rows));
 			}
 			else if (sArgName == "scene")
 			{
-				auto rows = m_sql.safe_query("SELECT Name FROM Scenes WHERE Name LIKE '%%%q%%' ORDER BY Name LIMIT 21", sPartial.c_str());
-				bToolHasMore = loadLikeRows(rows);
+				auto rows = m_sql.safe_query("SELECT Name FROM Scenes ORDER BY Name");
+				bToolHasMore = loadFilteredRows(filterByPartial(rows));
 			}
 			else if (sArgName == "room")
 			{
-				auto rows = m_sql.safe_query("SELECT Name FROM Plans WHERE Name LIKE '%%%q%%' ORDER BY Name LIMIT 21", sPartial.c_str());
-				bToolHasMore = loadLikeRows(rows);
+				auto rows = m_sql.safe_query("SELECT Name FROM Plans ORDER BY Name");
+				bToolHasMore = loadFilteredRows(filterByPartial(rows));
 			}
 			else if (sArgName == "level")
 			{
