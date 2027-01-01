@@ -1,3 +1,4 @@
+Version 2027.xxxx
 Version 2027.1 (January 1st 2027)
 - Added: Blockly, Math, Text and Lists blocks can be used in event conditions, for example to round a value, compare the length of a text or check whether a list is empty; an event with an empty input is refused when saving instead of generating invalid Lua (#7071)
 - Added: Dashboard Dynamic, Quick Stat now shows today's value next to the total for counter devices (#7146)
