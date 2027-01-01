@@ -89,6 +89,12 @@ jobs:
           Tools.InnoSetup\tools\ISCC msbuild\WindowsInstaller\DomoticzSetup.iss
           msbuild msbuild\package.proj
 
+      - name: Create checksum
+        shell: powershell
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 domoticz_windows_x86.zip).Hash.ToLower()
+          [System.IO.File]::WriteAllText("$PWD\domoticz_windows_x86.zip.sha256sum", "$hash  domoticz_windows_x86.zip`n")
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -96,6 +102,7 @@ jobs:
           retention-days: 400
           path: |
             domoticz_windows_x86.zip
+            domoticz_windows_x86.zip.sha256sum
             version_windows_x86.h
             history_windows_x86.txt
             History.txt
@@ -114,6 +121,7 @@ jobs:
           $env:SSH_ASKPASS_REQUIRE = "force"
           $files = @(
             "domoticz_windows_x86.zip",
+            "domoticz_windows_x86.zip.sha256sum",
             "version_windows_x86.h",
             "history_windows_x86.txt",
             "History.txt"
