@@ -290,6 +290,7 @@ namespace http
 			// What the user uploaded is in the user data folder, and what is not there is in the web root
 			m_pWebEm->AddDocumentOverlay("/images/", CustomImageFolder());
 			m_pWebEm->AddDocumentOverlay("/assets/", WebAssetFolder());
+			m_pWebEm->AddDocumentOverlay("/templates/", CustomPageFolder());
 
 			m_bIgnoreUsernamePassword = bIgnoreUsernamePassword;
 			ReloadSecuritySettings();

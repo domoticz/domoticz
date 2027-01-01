@@ -3217,13 +3217,15 @@ namespace http
 
 				if (bEnableTabCustom)
 				{
-					// Add custom templates
-					DIR* lDir;
-					struct dirent* ent;
-					std::string templatesFolder = szWWWFolder + "/templates";
+					// Add custom templates: those in the user data folder, then those only in the web root
 					int iFile = 0;
-					if ((lDir = opendir(templatesFolder.c_str())) != nullptr)
+					std::set<std::string> seen, seenUrls;
+					for (const std::string& templatesFolder : { CustomPageFolder(), LegacyCustomPageFolder() })
 					{
+						DIR* lDir = opendir(templatesFolder.c_str());
+						if (lDir == nullptr)
+							continue;
+						struct dirent* ent;
 						while ((ent = readdir(lDir)) != nullptr)
 						{
 							std::string filename = ent->d_name;
@@ -3231,6 +3233,8 @@ namespace http
 							if (pos != std::string::npos)
 							{
 								std::string shortfile = filename.substr(0, pos);
+								if (!seen.insert(shortfile).second)
+									continue;
 								root["result"]["templates"][iFile]["file"] = shortfile;
 								stdreplace(shortfile, "_", " ");
 								root["result"]["templates"][iFile]["name"] = shortfile;
@@ -3243,6 +3247,9 @@ namespace http
 							{
 								std::string url;
 								std::string shortfile = filename.substr(0, pos);
+								stdreplace(shortfile, "_", " ");
+								if (!seenUrls.insert(shortfile).second)
+									continue;
 								// First get the URL from the file
 								std::ifstream urlfile;
 								urlfile.open((templatesFolder + "/" + filename).c_str());
@@ -3251,7 +3258,6 @@ namespace http
 									getline(urlfile, url);
 									urlfile.close();
 									// Pass URL in results
-									stdreplace(shortfile, "_", " ");
 									root["result"]["urls"][shortfile] = url;
 								}
 							}

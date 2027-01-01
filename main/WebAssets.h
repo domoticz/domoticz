@@ -95,6 +95,17 @@ inline std::string WebAssetFolderOf(const std::string& szName)
 	return WebAssetFolder();
 }
 
+// Custom pages, which the user or a plugin puts there: also looked for in the web root
+inline std::string CustomPageFolder()
+{
+	return szUserDataFolder + "templates";
+}
+
+inline std::string LegacyCustomPageFolder()
+{
+	return szWWWFolder + "/templates";
+}
+
 inline std::string CustomImageFolder()
 {
 	return szUserDataFolder + "customimages";
