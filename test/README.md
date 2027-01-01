@@ -64,8 +64,13 @@ write the short log.
 interface" hardware and checks that the stored counters and the shown usage and
 delivery match the meter. It covers meters that send a counter per tariff
 (Netherlands, Belgium), only the total (Luxembourg) or both (Hungary,
-Lithuania), and meters that send Wh and W instead of kWh and kW (Austria). One case
-is a complete Hungarian telegram with its long text message.
+Lithuania), meters that send Wh and W instead of kWh and kW (Austria) and meters
+that use OBIS channel 1 (Switzerland). One case is a complete Hungarian telegram
+with its long text message. It also checks the reception (several telegrams in one
+block, oversized and damaged ones), the M-Bus meters behind a heat meter and
+encrypted telegrams (needs the `cryptography` package, skipped without it). It also
+covers the Belgian tariff names and capacity tariff, water and heat meter devices
+and a large jump of a counter.
 
 ```
 python test/python/test_p1_meter.py msbuild/x64/Debug/domoticz.exe

@@ -11,6 +11,12 @@ A telegram can hold the energy counters in different ways:
   - Hungary and Lithuania send the total and up to four tariff counters.
   - Austria (Sagemcom T210-D-r) sends the total and two tariff counters, in Wh and W
     instead of kWh and kW.
+  - Switzerland sends the energy counters on OBIS channel 1 (1-1:1.8.1).
+
+It also checks how the telegrams are received (several in one block, after an
+oversized one), the M-Bus meters behind a heat meter, and encrypted telegrams
+after a damaged frame (Austria, Luxembourg). The encrypted case is skipped when
+the 'cryptography' package is not installed.
 
 Domoticz stores two usage and two delivery counters and shows their sum. This
 script plays telegrams of each kind to the "P1 Smart Meter with LAN interface"
@@ -36,8 +42,14 @@ import urllib.parse
 
 from test_calibration import (EarlyExit, cmd, get_device, login, repo_root, start_domoticz)
 
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    AESGCM = None
+
 HTYPE_P1_LAN = 5
 TYPE_P1_POWER = "P1 Smart Meter"
+KEY = "AA" * 16
 
 # The other lines of an E.ON Hungary meter (Sanxing SX631). It fills an empty text
 # message with 1024 bytes 0xFF, the whole telegram has more than 2200 characters.
@@ -107,6 +119,14 @@ CASES = [
           "1-0:2.8.0(000321158*Wh)", "1-0:2.8.1(000317381*Wh)", "1-0:2.8.2(000003777*Wh)", "1-0:2.7.0(000003996*W)"],
          (134905, 66378, 317381, 3777, 0, 3996)),
     ]),
+    ("Switzerland, channel 1", ["0-0:96.1.4(50220)"], [
+        (["1-1:1.8.1(000025.600*kWh)", "1-1:1.8.2(000020.655*kWh)", "1-1:2.8.1(000465.932*kWh)",
+          "1-1:2.8.2(000003.609*kWh)", "1-1:1.7.0(00.000*kW)", "1-1:2.7.0(00.006*kW)"],
+         (25600, 20655, 465932, 3609, 0, 6)),
+        (["1-1:1.8.1(000025.700*kWh)", "1-1:1.8.2(000020.655*kWh)", "1-1:2.8.1(000465.932*kWh)",
+          "1-1:2.8.2(000003.709*kWh)", "1-1:1.7.0(00.120*kW)", "1-1:2.7.0(00.000*kW)"],
+         (25700, 20655, 465932, 3709, 120, 0)),
+    ]),
     # Domoticz has two counters: everything that is not tariff 2 is in the first one
     ("Lithuania, four tariffs", [], [
         (["1-0:1.8.0(002000.000*kWh)", "1-0:1.8.1(000800.000*kWh)", "1-0:1.8.2(000500.000*kWh)",
@@ -160,7 +180,7 @@ def crc16(data):
 
 def telegram(header, energy):
     lines = ["/TST5DOMOTICZ-TEST", ""] + header + energy
-    if not any(line.startswith("1-0:1.7.0") for line in lines):
+    if not any(line[3:].startswith(":1.7.0") for line in lines):
         lines += ["1-0:1.7.0(00.500*kW)", "1-0:2.7.0(00.000*kW)"]
     lines.append("!")
     data = "\r\n".join(lines).encode("latin-1")
@@ -188,7 +208,13 @@ class Meter:
             with client:
                 try:
                     while self.running:
-                        client.sendall(self.data)
+                        if isinstance(self.data, list):  # one packet per item, as a serial port does
+                            client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                            for piece in self.data:
+                                client.sendall(piece)
+                                time.sleep(0.005)
+                        else:
+                            client.sendall(self.data)
                         time.sleep(1)
                 except OSError:
                     pass
@@ -199,10 +225,83 @@ class Meter:
         self.server.close()
 
 
-def add_p1_hardware(domo, name, port):
+def encrypted(plain):
+    """The DLMS ciphered frame of the Austrian and Luxembourg meters."""
+    title = b"SYSTEMID"
+    counter = (1).to_bytes(4, "big")
+    sealed = AESGCM(bytes.fromhex(KEY)).encrypt(title + counter, plain, b"\x30" + bytes(16))
+    body = sealed[:-16] + sealed[-16:-4]
+    return b"\xdb\x08" + title + b"\x82" + (len(body) + 5).to_bytes(2, "big") + b"\x30" + counter + body
+
+
+def reception_cases():
+    """(label, bytes the meter keeps sending, decryption key, {(type, subtype): expected data})"""
+    energy = ["1-0:1.8.1(000100.000*kWh)", "1-0:1.8.2(000200.000*kWh)",
+              "1-0:2.8.1(000003.000*kWh)", "1-0:2.8.2(000004.000*kWh)"]
+    good = telegram(["1-3:0.2.8(50)"], energy)
+    # a CRC error must not leave a higher tariff 2 behind, a counter never goes back
+    wrong_crc = good.replace(b"000200.000", b"000290.000")
+    power = {(TYPE_P1_POWER, "Energy"): "100000;200000;3000;4000;500;0"}
+    heat = ["0-1:24.1.0(004)", "0-1:24.2.1(260101115500W)(240.860*GJ)"]
+    oversized = telegram(["0-0:96.13.0(" + "41" * 60 + ")"] * 40, energy)
+
+    cases = [
+        ("CRC error, then a good one", wrong_crc + good, "", power),
+        ("Hex version, jump of 150 kWh", telegram(["0-0:96.1.4(3231313130)"], energy[:1] + [
+            "1-0:1.8.2(000050.000*kWh)"] + energy[2:]) + good, "", power),
+        ("One byte at a time, '/' in text", [bytes([b]) for b in telegram(
+            ["1-3:0.2.8(50)"], ["0-0:96.13.0(a/b)"] + energy)], "", power),
+        ("Jump seen 12 times", [good] + [telegram(["1-3:0.2.8(50)"], [
+            "1-0:1.8.1(000400.000*kWh)"] + energy[1:])] * 12, "",
+         {(TYPE_P1_POWER, "Energy"): "400000;200000;3000;4000;500;0"}),
+        ("Jump seen 5 times", [good] + [telegram(["1-3:0.2.8(50)"], [
+            "1-0:1.8.1(000400.000*kWh)"] + energy[1:])] * 5, "", power),
+        ("Capacity tariff", telegram(["0-0:96.1.4(50221)"], energy + [
+            "1-0:1.4.0(02.351*kW)", "1-0:1.6.0(200509134558S)(02.589*kW)"]), "",
+         {("Name", "Quarter hour demand"): "2351 Watt", ("Name", "Peak demand this month"): "2589 Watt"}),
+        ("Peak without parentheses", telegram(["0-0:96.1.4(50221)"], energy + ["1-0:1.6.0 02.589*kW"]), "", power),
+        ("Packet starts in a telegram", good[60:] + good[:60], "", power),
+        ("Oversized, then a good one", oversized + good, "", power),
+        ("End line lost, then a good one", good[:good.rindex(b"!")] + good, "", power),
+        ("Truncated line after a long one", telegram(["1-3:0.2.8(50)"], [
+            "0-0:96.13.0(" + "41" * 100 + ")", "1-0:1.8.1"]) + good, "", power),
+        ("Heat meter, then water", telegram(["1-3:0.2.8(50)"], energy + heat + [
+            "0-2:24.1.0(007)", "0-2:24.2.1(260101115500W)(00008.579*m3)"]), "",
+         {("Name", "Water"): "8.579 m3", ("Name", "Heat"): "240.86 GJ"}),
+        ("Heat meter, then gas", telegram(["1-3:0.2.8(50)"], energy + heat + [
+            "0-2:24.1.0(003)", "0-2:24.2.1(260101115500W)(99999.999*m3)"]), "",
+         {(TYPE_P1_POWER, "Gas"): "99999.999"}),
+    ]
+    if AESGCM is None:
+        print("  SKIP  encrypted telegrams, the cryptography package is not installed")
+    else:
+        # a payload length below the minimum once stopped Domoticz
+        damaged = b"\xdb\x08SYSTEMID\x82\x00\x05\x30\x00\x00\x00\x01" + bytes(32)
+        cases.append(("Encrypted, after a damaged one", damaged + encrypted(good), KEY, power))
+        long_one = telegram(["0-0:96.13.0(" + "41" * 1024 + ")"], energy)
+        cases.append(("Encrypted, long text message", encrypted(long_one), KEY, power))
+    return cases
+
+
+def wait_for_values(domo, hw_idx, expected, timeout=12):
+    """Return {(type, subtype): data} of the devices of the hardware, once it holds the expected values."""
+    deadline = time.time() + timeout
+    while True:
+        code, data = cmd(domo, "/json.htm?type=command&param=getdevices&filter=all&used=all&displayhidden=1")
+        found = {}
+        for d in data.get("result") or []:
+            if d.get("HardwareID") == hw_idx:
+                found[(d.get("Type"), d.get("SubType"))] = d.get("Data")
+                found[("Name", d.get("Name"))] = d.get("Data")
+        if all(found.get(k) == v for k, v in expected.items()) or time.time() > deadline:
+            return found
+        time.sleep(0.5)
+
+
+def add_p1_hardware(domo, name, port, key=""):
     code, data = cmd(domo, "/json.htm?type=command&param=addhardware&htype=%d&name=%s&enabled=true&port=%d"
-                     "&address=127.0.0.1&username=&password=&extra=&datatimeout=0&Mode2=0&Mode3=1"
-                     % (HTYPE_P1_LAN, urllib.parse.quote(name), port))
+                     "&address=127.0.0.1&username=&password=%s&extra=&datatimeout=0&Mode2=0&Mode3=1"
+                     % (HTYPE_P1_LAN, urllib.parse.quote(name), port, key))
     if data.get("status") != "OK" or "idx" not in data:
         raise RuntimeError("addhardware (P1 LAN) failed: %r" % data)
     return int(data["idx"])
@@ -269,6 +368,31 @@ def main():
                       ";".join(dev.get("Data", "").split(";")[:len(expected)]))
                 check(label, name + ", usage", "%.3f" % ((usage1 + usage2) / 1000), dev.get("Counter"))
                 check(label, name + ", delivery", "%.3f" % ((deliv1 + deliv2) / 1000), dev.get("CounterDeliv"))
+
+        for label, data, key, expected in reception_cases():
+            meter = Meter(data)
+            meters.append((meter, add_p1_hardware(domo, label, meter.port, key)))
+            found = wait_for_values(domo, meters[-1][1], expected)
+            for device, value in expected.items():
+                check(label, device[1], value, found.get(device))
+
+        # Tariff 1 is the low tariff of a Dutch meter and the high tariff of a Belgian one. The name is
+        # reported for the first P1 hardware only, so there can be just one at a time.
+        for meter, hw_idx in meters:
+            cmd(domo, "/json.htm?type=command&param=deletehardware&idx=%s" % hw_idx)
+            meter.stop()
+        meters.clear()
+        tariffs = [("Tariff 1, Dutch meter", "1-3:0.2.8(50)", "1-0", "Low"),
+                   ("Tariff 1, Belgian meter", "0-0:96.1.4(50221)", "1-0", "High"),
+                   ("Tariff 1, Swiss meter", "0-0:96.1.4(50220)", "1-1", "Low")]
+        for label, version, channel, expected_name in tariffs:
+            meter = Meter(telegram([version], ["%s:1.8.1(000100.000*kWh)" % channel, "0-0:96.14.0(0001)"]))
+            hw_idx = add_p1_hardware(domo, label, meter.port)
+            wait_for_values(domo, hw_idx, {(TYPE_P1_POWER, "Energy"): "100000;0;0;0;500;0"})
+            code, data = cmd(domo, "/json.htm?type=command&param=getcosts&idx=0")
+            check(label, "name", expected_name, data.get("P1_Tariff"))
+            cmd(domo, "/json.htm?type=command&param=deletehardware&idx=%s" % hw_idx)
+            meter.stop()
 
         for meter, _ in meters:
             meter.stop()

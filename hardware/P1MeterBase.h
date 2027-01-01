@@ -67,7 +67,8 @@ public:
 	P1Power m_power;
 	P1Gas m_gas;
 
-	unsigned char m_current_tariff = 0; // 1 (low) or 2 (high)
+	unsigned char m_current_tariff = 0; // tariff indicator of the meter: 1 or 2
+	const char* GetTariffName() const;
 
 	enum class P1MBusType
 	{
@@ -95,8 +96,25 @@ private:
 	void ResetTelegramCounters();
 	void RepairDoubleCountedTariff2();
 	bool m_bTariffHistoryChecked = false;
-	void UpdateEnergyCounter(uint32_t& counter, unsigned long value);
+	// a value that is far above the counter, and how many telegrams in a row showed it
+	struct _tCounterJump
+	{
+		unsigned long value = 0;
+		int count = 0;
+	};
+	void UpdateEnergyCounter(uint32_t& counter, unsigned long value, _tCounterJump& jump);
+	_tCounterJump m_jumps[4]; // usage 1 and 2, delivery 1 and 2
+	bool m_bCrcVerified = false;
+	void SendMBusMeter(P1MBusType type, const std::string& name, float value);
+
+	// Belgian capacity tariff, in Watt
+	float m_demand_quarter = -1;
+	float m_demand_peak = -1;
+
 	void ParseP1Data(const uint8_t *pDataIn, int LenIn, bool disable_crc, int ratelimit);
+	void ParsePlainP1Data(const uint8_t *pData, int Len, bool disable_crc);
+	void StartTelegram(bool disable_crc);
+	void DecryptP1Telegram(bool disable_crc);
 
 	bool CheckCRC();
 	void SendTextSensorWhenDifferent(const int ID, const int value, int &cmp_value, const std::string &Name);
@@ -110,7 +128,7 @@ private:
 	bool m_crcDone;
 	int m_msgLen;
 	unsigned char m_exclmarkfound;
-	unsigned char m_linecount;
+	int m_linecount;
 	unsigned char m_CRfound;
 
 	char l_buffer[128];
@@ -122,6 +140,12 @@ private:
 	unsigned long m_total_deliv;
 	unsigned long m_tariff1_usage;
 	unsigned long m_tariff1_deliv;
+	unsigned long m_tariff2_usage;
+	unsigned long m_tariff2_deliv;
+	int m_telegram_tariff;
+
+	bool m_bEmucsVersion = false; // the meter sends the Belgian version line
+	bool m_bChannel1 = false;     // the meter counts on OBIS channel 1 (Switzerland)
 
 	unsigned long m_lastgasusage;
 	time_t m_lastSharedSendGas;
@@ -213,8 +237,6 @@ private:
 	uint32_t m_frameCounter = 0;
 	std::string m_dataPayload;
 	std::string m_gcmTag;
-	uint8_t *m_pDecryptBuffer = nullptr;
-	size_t m_DecryptBufferSize = 0;
 	void InitP1EncryptionState();
 	bool ParseP1EncryptedData(uint8_t p1_byte);
 };

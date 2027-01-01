@@ -3719,7 +3719,7 @@ namespace http
 				P1MeterBase* pP1Meter = dynamic_cast<P1MeterBase*>(m_mainworker.GetHardware(iP1Hardware));
 				if (pP1Meter != nullptr)
 				{
-					root["P1_Tariff"] = (pP1Meter->m_current_tariff == 1) ? "Low" : "High";
+					root["P1_Tariff"] = pP1Meter->GetTariffName();
 				}
 			}
 
@@ -5994,6 +5994,31 @@ namespace http
 			_log.Log(logLevel, "%s", smessage.c_str());
 		}
 
+		// Lines of a FixKwhCounterSpikes result that stand for a correction, kWh and P1 calendar alike
+		static int CountFixedSpikes(const std::vector<std::string>& results)
+		{
+			int fixed = 0;
+			for (const auto& line : results)
+			{
+				if (line.rfind("Positive spike", 0) == 0 || line.rfind("Negative spike", 0) == 0 ||
+				    line.rfind("Calendar spike", 0) == 0 || line.rfind("Shortlog corrupt", 0) == 0)
+					fixed++;
+			}
+			return fixed;
+		}
+
+		// A driver that tracks a kWh total keeps it in memory (CounterHelper, EnphaseAPI) and would write the
+		// old value back over a correction, so it has to start again from the database
+		static void RestartKwhHardware(const uint64_t idx, std::vector<std::string>& results)
+		{
+			auto result = m_sql.safe_query("SELECT HardwareID, Type, SubType FROM DeviceStatus WHERE ID='%" PRIu64 "'", idx);
+			if (result.empty() || atoi(result[0][1].c_str()) != pTypeGeneral || atoi(result[0][2].c_str()) != sTypeKwh)
+				return;
+			m_mainworker.RemoveDomoticzHardware(atoi(result[0][0].c_str()));
+			if (m_mainworker.RestartHardware(result[0][0]))
+				results.push_back("Hardware restarted to reload CounterHelper from corrected values");
+		}
+
 		void CWebServer::Cmd_FixKwhCounterSpikes(WebEmSession& session, const request& req, Json::Value& root)
 		{
 			root["status"] = "ERR";
@@ -6032,6 +6057,8 @@ namespace http
 
 			std::vector<std::string> results;
 			bool ok = m_sql.FixKwhCounterSpikes(idx, max_daily_kwh, dry_run, results);
+			if (ok && !dry_run && CountFixedSpikes(results) > 0)
+				RestartKwhHardware(idx, results);
 
 			root["status"] = ok ? "OK" : "ERR";
 			root["dryrun"] = dry_run;
@@ -7692,66 +7719,19 @@ namespace http
 				return;
 			uint64_t idx = std::stoull(request::findValue(&req, "idx"));
 
-			int hwID = -1;
-			bool bIsKwhCounter = false;
-			{
-				auto devRes = m_sql.safe_query(
-					"SELECT HardwareID, Type, SubType FROM DeviceStatus WHERE ID='%" PRIu64 "'", idx);
-				if (!devRes.empty())
-				{
-					hwID        = atoi(devRes[0][0].c_str());
-					int devType = atoi(devRes[0][1].c_str());
-					int devSub  = atoi(devRes[0][2].c_str());
-					bIsKwhCounter = (devType == pTypeGeneral && devSub == sTypeKwh);
-				}
-			}
-
 			// Fix actual counter spikes in Meter_Calendar / Meter (kWh devices only).
 			// Uses auto-detected threshold (0.0 = 100x median daily usage).
 			// Non-kWh devices are silently skipped by FixKwhCounterSpikes.
 			std::vector<std::string> spikeResults;
 			m_sql.FixKwhCounterSpikes(idx, 0.0, false, spikeResults);
-			int spikesFixed = 0;
-			for (const auto& line : spikeResults)
-			{
-				// Count both kWh spikes ("Positive/Negative spike") and P1 calendar spikes ("Calendar spike")
-				if (line.rfind("Positive spike", 0) == 0 || line.rfind("Negative spike", 0) == 0 ||
-				    line.rfind("Calendar spike", 0) == 0 || line.rfind("Shortlog corrupt", 0) == 0)
-					spikesFixed++;
-			}
+			const int spikesFixed = CountFixedSpikes(spikeResults);
 
 			bool changed = CKWHStats::RemoveSpikeStats(idx);
 			int pricesFixed = m_sql.SanitizeCalendarData(idx);
 
-			// Only stop/restart hardware when spikes were actually corrected in the DB.
-			// The CounterHelper (used by MQTT-AD and similar plugins) caches the cumulative
-			// counter in memory and must reload from the corrected DB values.
-			// EnphaseAPI also benefits from a restart: FixKwhCounterSpikes corrects
-			// DeviceStatus.sValue to the lower baseline, and the upward-spike detection
-			// in ProcessEnphaseCounter will then catch the gap between that baseline and
-			// the Envoy's still-high whLifetime, applying the correct negative offset so
-			// the tracker continues from the corrected value.  Without the restart the
-			// corrected sValue is overwritten on the very next Envoy poll.
-			bool bNeedsRestart = bIsKwhCounter && hwID != -1 && spikesFixed > 0;
-			if (bNeedsRestart)
-			{
-				m_mainworker.RemoveDomoticzHardware(hwID);
-				auto hwRes = m_sql.safe_query(
-					"SELECT ID, Name, Enabled, Type, LogLevel, Address, Port, SerialPort, Username, Password, "
-					"Extra, Mode1, Mode2, Mode3, Mode4, Mode5, Mode6, DataTimeout FROM Hardware WHERE ID=%d", hwID);
-				if (!hwRes.empty())
-				{
-					const auto& hw = hwRes[0];
-					m_mainworker.AddHardwareFromParams(
-						atoi(hw[0].c_str()), hw[1], atoi(hw[2].c_str()) != 0,
-						(_eHardwareTypes)atoi(hw[3].c_str()), (uint32_t)atoi(hw[4].c_str()),
-						hw[5], (uint16_t)atoi(hw[6].c_str()), hw[7], hw[8], hw[9], hw[10],
-						atoi(hw[11].c_str()), atoi(hw[12].c_str()), atoi(hw[13].c_str()),
-						atoi(hw[14].c_str()), atoi(hw[15].c_str()), atoi(hw[16].c_str()),
-						atoi(hw[17].c_str()), true);
-					spikeResults.push_back("Hardware restarted to reload CounterHelper from corrected values");
-				}
-			}
+			// Only when spikes were actually corrected in the DB
+			if (spikesFixed > 0)
+				RestartKwhHardware(idx, spikeResults);
 
 			root["changed"] = changed || (pricesFixed > 0) || (spikesFixed > 0);
 			root["kwhStatsFixed"] = changed;

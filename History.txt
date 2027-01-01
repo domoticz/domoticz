@@ -120,6 +120,19 @@ Version 2026.xxxx
 - Fixed: OpenZWave, switches and sensors that report a Byte value are created with their actual state instead of Off
 - Fixed: P1 Meter, meters that send Wh and W instead of kWh and kW (Sagemcom T210-D-r in Austria) showed 1000 times too much energy, and a wrong power or none; the history stored before the update is not corrected
 - Fixed: P1 Meter, telegrams of more than 2000 characters were discarded (some Hungarian meters)
+- Fixed: P1 Meter, a damaged encrypted telegram (Austria, Luxembourg) could stop Domoticz, and encrypted telegrams of more than 2000 characters were discarded
+- Fixed: P1 Meter, no data at all when the network adapter sends the end of one telegram and the start of the next in one block
+- Fixed: P1 Meter, a water or gas meter behind a heat meter (or another unsupported M-Bus device) was not shown
+- Fixed: P1 Meter, gas above 16777 m3 could be a few liters off, and a CRC without leading zero was rejected
+- Added: P1 Meter, M-Bus heat meters (in GJ)
+- Added: P1 Meter, the quarter hour demand and the peak demand of the month of the Belgian capacity tariff
+- Fixed: P1 Meter, a new water meter device was created as an energy meter (kWh); existing devices are not changed
+- Fixed: P1 Meter, after a gap of more than 200 kWh the counters stayed frozen until a restart (meters with a CRC check)
+- Fixed: P1 Meter, Belgian meters reported the high tariff as Low and the low tariff as High (log and P1_Tariff), the calculated costs were right
+- Fixed: P1 Meter, the counters of Iskra meters in Belgium stopped after a gap of more than 18 kWh
+- Fixed: P1 Meter, a telegram with a CRC error could change the tariff 2 counters and the tariff
+- Fixed: P1 Meter on a serial port, a '/' in a text message made the telegram fail
+- Fixed: P1 Meter, Swiss meters showed no energy usage and delivery (the first day after the update may show the meter total as usage)
 - Fixed: P1 Meter, tariff 2 was counted twice for meters that also send the total; the short log is corrected at the update, earlier days in the month and year views are not (#7264)
 - Fixed: P1 Meter, with the energy prices from the meter settings, T2 usage was priced at the T1 tariff when the P1 meter is not a P1 USB/LAN hardware (MQTT, a plugin or a virtual device); every counter now uses its own tariff (usage T1/T2, return R1/R2), also in the hourly cost chart, which priced returned energy at the usage tariff (#7185)
 - Fixed: Philips Hue, a V2 (CLIP v2 API) Dusk Sensor always reported Off, so motion-sensor dusk/daylight automations never saw darkness; the v2 light_level resource no longer carries the 'dark' flag that the v1 bridge provided, so the dusk state is now derived from the measured light level (dark below about 3 lux)

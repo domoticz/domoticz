@@ -63,6 +63,12 @@ enum class _eP1MatchType {
 #define P1GUDSMR2	"("				// DSMR2 gas usage sample
 #define P1MUDSMR4	"0-n:24.2."		// DSMR4 mbus value (excluding 'tariff' indicator)
 #define P1MBTYPE	"0-n:24.1.0"	// M-Bus device type
+#define P1DEMAND	"1-0:1.4.0"		// average demand of the running quarter hour (Belgian capacity tariff)
+#define P1DEMANDMAX	"1-0:1.6.0"		// highest quarter hour of the running month, after its timestamp
+#define P1PUSGCH	"1-1:1.8."		// total power usage (Swiss meters use channel 1)
+#define P1PDLVCH	"1-1:2.8."		// total delivered power (Swiss meters)
+#define P1PUCCH		"1-1:1.7.0"		// current power usage (Swiss meters)
+#define P1PDCCH		"1-1:2.7.0"		// current power delivery (Swiss meters)
 #define P1EOT		"!"				// End of telegram.
 
 enum _eP1Type {
@@ -97,7 +103,9 @@ enum _eP1Type {
 	P1TYPE_MBUSDEVICETYPE,
 	P1TYPE_MBUSUSAGEDSMR4,
 	P1TYPE_GASTIMESTAMP,
-	P1TYPE_GASUSAGE
+	P1TYPE_GASUSAGE,
+	P1TYPE_DEMAND,
+	P1TYPE_DEMANDMAX
 };
 
 using P1Match = struct
@@ -110,7 +118,7 @@ using P1Match = struct
 	uint8_t width;
 };
 
-constexpr std::array<P1Match, 33> p1_matchlist{
+constexpr std::array<P1Match, 39> p1_matchlist{
 	{
 		{ _eP1MatchType::ID, P1TYPE_SMID, P1SMID, "", 0, 0 },
 		{ _eP1MatchType::EXCLMARK, P1TYPE_END, P1EOT, "", 0, 0 },
@@ -121,6 +129,10 @@ constexpr std::array<P1Match, 33> p1_matchlist{
 		{ _eP1MatchType::STD, P1TYPE_TARIFF_INDICATOR, P1TIP, "tariffind", 12, 4 },
 		{ _eP1MatchType::STD, P1TYPE_USAGECURRENT, P1PUC, "powerusagec", 10, 7 },
 		{ _eP1MatchType::STD, P1TYPE_DELIVCURRENT, P1PDC, "powerdelivc", 10, 7 },
+		{ _eP1MatchType::STD, P1TYPE_POWERUSAGE, P1PUSGCH, "powerusage", 10, 9 },
+		{ _eP1MatchType::STD, P1TYPE_POWERDELIV, P1PDLVCH, "powerdeliv", 10, 9 },
+		{ _eP1MatchType::STD, P1TYPE_USAGECURRENT, P1PUCCH, "powerusagec", 10, 7 },
+		{ _eP1MatchType::STD, P1TYPE_DELIVCURRENT, P1PDCCH, "powerdelivc", 10, 7 },
 		{ _eP1MatchType::STD, P1TYPE_NUMPWRFAIL, P1NOPF, "numpwrfail", 12, 5 },
 		{ _eP1MatchType::STD, P1TYPE_NUMLONGPWRFAIL, P1NOLPF, "numlongpwrfail", 11, 5 },
 		{ _eP1MatchType::STD, P1TYPE_NUMVOLTSAGSL1, P1NOVSGL1, "numvoltsagsl1", 12, 5 },
@@ -141,6 +153,8 @@ constexpr std::array<P1Match, 33> p1_matchlist{
 		{ _eP1MatchType::STD, P1TYPE_POWERDELL1, P1POWDLL1, "powerdell1", 11, 6 },
 		{ _eP1MatchType::STD, P1TYPE_POWERDELL2, P1POWDLL2, "powerdell2", 11, 6 },
 		{ _eP1MatchType::STD, P1TYPE_POWERDELL3, P1POWDLL3, "powerdell3", 11, 6 },
+		{ _eP1MatchType::STD, P1TYPE_DEMAND, P1DEMAND, "demand", 10, 7 },
+		{ _eP1MatchType::STD, P1TYPE_DEMANDMAX, P1DEMANDMAX, "demandmax", 10, 13 },
 		{ _eP1MatchType::DEVTYPE, P1TYPE_MBUSDEVICETYPE, P1MBTYPE, "mbusdevicetype", 11, 3 },
 		{ _eP1MatchType::MBUS, P1TYPE_MBUSUSAGEDSMR4, P1MUDSMR4, "mbus_meter", 26, 8 },
 		// must keep DEVTYPE, GAS, LINE17 and LINE18 in this order at end of p1_matchlist
@@ -155,17 +169,17 @@ struct P1MBusType
 	const char* name;
 };
 
-constexpr std::array<P1MBusType, 8> p1_supported_mbus_list{
+constexpr std::array<P1MBusType, 10> p1_supported_mbus_list{
 	{
 		{ P1MeterBase::P1MBusType::deviceType_Electricity , "Electricity" },
 		{ P1MeterBase::P1MBusType::deviceType_Gas , "Gas" },
-		//{ P1MeterBase::P1MBusType::deviceType_Heat, "Heat" },
+		{ P1MeterBase::P1MBusType::deviceType_Heat, "Heat" },
 		{ P1MeterBase::P1MBusType::deviceType_WarmWater, "Warm Water" },
 		{ P1MeterBase::P1MBusType::deviceType_Water, "Water" },
 		//{ P1MeterBase::P1MBusType::deviceType_Heat_Cost_Allocator, "Heat Cost Allocator" },
 		//{ P1MeterBase::P1MBusType::deviceType_Cooling_RT, "Cooling_RT" },
 		//{ P1MeterBase::P1MBusType::deviceType_Cooling_FT, "Cooling_FT" },
-		//{ P1MeterBase::P1MBusType::deviceType_Heat_FT, "Heat_FT" },
+		{ P1MeterBase::P1MBusType::deviceType_Heat_FT, "Heat" },
 		//{ P1MeterBase::P1MBusType::deviceType_CombinedHeat_Cooling, "CombinedHeat_Cooling" },
 		{ P1MeterBase::P1MBusType::deviceType_HotWater, "Hot Water" },
 		{ P1MeterBase::P1MBusType::deviceType_ColdWater, "Cold Water" },
@@ -217,10 +231,7 @@ P1MeterBase::P1MeterBase()
 	Init();
 }
 
-P1MeterBase::~P1MeterBase()
-{
-	delete[] m_pDecryptBuffer;
-}
+P1MeterBase::~P1MeterBase() = default;
 
 void P1MeterBase::Init()
 {
@@ -230,6 +241,12 @@ void P1MeterBase::Init()
 	m_linecount = 0;
 	m_exclmarkfound = 0;
 	m_CRfound = 0;
+	m_bEmucsVersion = false;
+	m_bChannel1 = false;
+	m_demand_quarter = -1;
+	m_demand_peak = -1;
+	for (auto& jump : m_jumps)
+		jump = _tCounterJump();
 	m_lastgasusage = 0;
 	m_lastSharedSendGas = 0;
 	m_lastSendMBusDevice = 0;
@@ -380,15 +397,74 @@ void P1MeterBase::ResetTelegramCounters()
 	m_total_deliv = 0;
 	m_tariff1_usage = 0;
 	m_tariff1_deliv = 0;
+	m_tariff2_usage = 0;
+	m_tariff2_deliv = 0;
+	m_telegram_tariff = 0;
+	m_bCrcVerified = false;
 }
+
+// For Dutch meters tariff 1 is the low tariff, the Belgian e-MUCS specification has it the other way around.
+// Swiss meters send the Belgian version line as well.
+const char* P1MeterBase::GetTariffName() const
+{
+	const bool bOneIsHigh = m_bEmucsVersion && !m_bChannel1;
+	return ((m_current_tariff == 1) != bOneIsHigh) ? "Low" : "High";
+}
+
+// A jump this often in a row is no damaged reading but energy used while there was no data
+constexpr int P1_JUMP_CONFIRMATIONS = 10;
 
 // Counters are cumulative Wh values (meter totals, not instantaneous Watts).
 // ESMR 4/5: allow up to 200 kWh jump to survive ~24 h reconnection gaps; rejects corrupt zero-readings.
 // Unsigned underflow when value < counter → result wraps to huge value → correctly rejected.
-void P1MeterBase::UpdateEnergyCounter(uint32_t& counter, const unsigned long value)
+void P1MeterBase::UpdateEnergyCounter(uint32_t& counter, const unsigned long value, _tCounterJump& jump)
 {
-	if (!counter || (value - counter < (m_p1version >= 4 ? 200000UL : P1MAXPHASEPOWER)))
+	const unsigned long maxStep = (m_p1version >= 4) ? 200000UL : P1MAXPHASEPOWER;
+	if (!counter || (value - counter < maxStep))
+	{
 		counter = value;
+		jump.count = 0;
+		return;
+	}
+	// only a telegram with a checked CRC can confirm a jump, and a counter never goes back
+	if (!m_bCrcVerified || (value < counter))
+	{
+		jump.count = 0;
+		return;
+	}
+	jump.count = (jump.count && (value - jump.value < maxStep)) ? jump.count + 1 : 1;
+	jump.value = value;
+	if (jump.count >= P1_JUMP_CONFIRMATIONS)
+	{
+		Log(LOG_STATUS, "Energy counter jumped from %u to %lu Wh, accepted after %d telegrams", counter, value, jump.count);
+		counter = value;
+		jump.count = 0;
+	}
+}
+
+void P1MeterBase::SendMBusMeter(const P1MBusType type, const std::string& name, const float value)
+{
+	const int NodeID = static_cast<int>(type);
+	constexpr int ChildID = 1;
+
+	// A meter sensor counts energy unless told otherwise, so water and heat get their type when created
+	const bool bHeat = (type == P1MBusType::deviceType_Heat) || (type == P1MBusType::deviceType_Heat_FT);
+	const std::string ID = std::to_string((NodeID * 256) + ChildID);
+	auto result = m_sql.safe_query("SELECT ID FROM DeviceStatus WHERE (HardwareID=%d AND DeviceID='%q' AND Unit=0 AND Type=%d AND SubType=%d)",
+		m_HwdID, ID.c_str(), pTypeRFXMeter, sTypeRFXMeterCount);
+	if (result.empty())
+	{
+		std::string devname = name;
+		const std::string sValue = std::to_string(std::llround(value * 1000.0));
+		const uint64_t idx = m_sql.UpdateValue(m_HwdID, 0, ID.c_str(), 0, pTypeRFXMeter, sTypeRFXMeterCount, 12, 255, 0, sValue.c_str(), devname, true, m_Name.c_str());
+		if (idx == (uint64_t)-1)
+			return;
+		// the counter is in liters or MJ, so the divider is 1000 whatever the global setting is
+		m_sql.safe_query("UPDATE DeviceStatus SET SwitchType=%d, AddjValue2=1000 WHERE (ID='%s')", bHeat ? MTYPE_COUNTER : MTYPE_WATER, std::to_string(idx).c_str());
+		if (bHeat)
+			m_sql.SetDeviceOptions(idx, m_sql.BuildDeviceOptions("ValueQuantity:Heat;ValueUnits:GJ", false));
+	}
+	SendMeterSensor(NodeID, ChildID, 255, value, name);
 }
 
 // Older versions stored the total of the meter as tariff 1 and added tariff 2 to it. The history they
@@ -492,14 +568,11 @@ bool P1MeterBase::MatchLine()
 					bFound = true;
 				break;
 			case _eP1MatchType::DEVTYPE:
-				if (m_p1_mbus_type == P1MBusType::deviceType_Unknown)
-				{
-					const char* pValue = t->key + 3;
-					if (strncmp(pValue, l_buffer + 3, strlen(t->key) - 3) == 0)
-						bFound = true;
-					else
-						i += 100; // skip matches with any other m-bus lines - we need to find the M0-Bus channel first
-				}
+				// every device type line counts, also after a device of which we do not read the value
+				if (strncmp(t->key + 3, l_buffer + 3, strlen(t->key) - 3) == 0)
+					bFound = true;
+				else if (m_p1_mbus_type == P1MBusType::deviceType_Unknown)
+					i += 100; // skip matches with any other m-bus lines - we need to find the M0-Bus channel first
 				break;
 			case _eP1MatchType::MBUS:
 				if (strncmp((m_gasprefix + (t->key + 3)).c_str(), l_buffer, strlen(t->key)) == 0)
@@ -541,6 +614,19 @@ bool P1MeterBase::MatchLine()
 
 			if (l_exclmarkfound)
 			{
+				// Only now the CRC of the telegram has been checked. A counter never goes back, so a damaged
+				// value that got through here would be kept.
+				if (m_tariff2_usage)
+					UpdateEnergyCounter(m_power.powerusage2, m_tariff2_usage, m_jumps[1]);
+				if (m_tariff2_deliv)
+					UpdateEnergyCounter(m_power.powerdeliv2, m_tariff2_deliv, m_jumps[3]);
+				if (m_telegram_tariff && (m_telegram_tariff != m_current_tariff))
+				{
+					m_current_tariff = m_telegram_tariff;
+					Log(LOG_STATUS, "Current electricity tariff: %s", GetTariffName());
+					m_mainworker.HandleHourPrice();
+				}
+
 				// x.8.0 is the total of all tariffs. A Luxembourg meter sends only this total, but Hungarian and
 				// Lithuanian meters send it together with the tariff counters. Domoticz adds up counter 1 and 2,
 				// so counter 1 gets the part of the total that is not in counter 2.
@@ -549,13 +635,13 @@ bool P1MeterBase::MatchLine()
 					RepairDoubleCountedTariff2();
 				}
 				if (!m_total_usage)
-					UpdateEnergyCounter(m_power.powerusage1, m_tariff1_usage);
+					UpdateEnergyCounter(m_power.powerusage1, m_tariff1_usage, m_jumps[0]);
 				else if (m_total_usage > m_power.powerusage2)
-					UpdateEnergyCounter(m_power.powerusage1, m_total_usage - m_power.powerusage2);
+					UpdateEnergyCounter(m_power.powerusage1, m_total_usage - m_power.powerusage2, m_jumps[0]);
 				if (!m_total_deliv)
-					UpdateEnergyCounter(m_power.powerdeliv1, m_tariff1_deliv);
+					UpdateEnergyCounter(m_power.powerdeliv1, m_tariff1_deliv, m_jumps[2]);
 				else if (m_total_deliv > m_power.powerdeliv2)
-					UpdateEnergyCounter(m_power.powerdeliv1, m_total_deliv - m_power.powerdeliv2);
+					UpdateEnergyCounter(m_power.powerdeliv1, m_total_deliv - m_power.powerdeliv2, m_jumps[2]);
 
 				m_avr_rate_limit[0].Add_Usage(m_powerusel1);
 				m_avr_rate_limit[1].Add_Usage(m_powerusel2);
@@ -620,6 +706,11 @@ bool P1MeterBase::MatchLine()
 					if (bHaveDelivery)
 						SendWattMeter(0, 8, 255, round(calculated_deliv), "Actual Delivery (L1 + L2 + L3)");
 
+					if (m_demand_quarter != -1)
+						SendWattMeter(0, 9, 255, m_demand_quarter, "Quarter hour demand");
+					if (m_demand_peak != -1)
+						SendWattMeter(0, 10, 255, m_demand_peak, "Peak demand this month");
+
 					if (m_nbr_pwr_failures != -1) {
 						SendTextSensorWhenDifferent(7, m_nbr_pwr_failures, m_last_nbr_pwr_failures, "# Power failures");
 					}
@@ -653,9 +744,11 @@ bool P1MeterBase::MatchLine()
 					{
 						// The ampere is rounded to whole numbers and therefor not accurate enough
 						// Therefor we calculate this ourselfs I=P/U, I1=(m_power.m_powerusel1/m_voltagel1)
-						float I1 = avr_usage[0] / m_voltagel1;
-						float I2 = avr_usage[1] / m_voltagel2;
-						float I3 = avr_usage[2] / m_voltagel3;
+						// On a 3x230V grid L2 is the reference and its voltage is 0
+						auto current = [](const float power, const float voltage) { return (voltage > 0) ? power / voltage : 0.F; };
+						float I1 = current(avr_usage[0], m_voltagel1);
+						float I2 = current(avr_usage[1], m_voltagel2);
+						float I3 = current(avr_usage[2], m_voltagel3);
 						SendCurrentSensor(0, 255, I1, I2, I3, "Current L1/L2/L3");
 
 						//Do the same for delivered
@@ -665,9 +758,9 @@ bool P1MeterBase::MatchLine()
 							|| (m_powerdell3 != -1)
 							)
 						{
-							I1 = avr_deliv[0] / m_voltagel1;
-							I2 = avr_deliv[1] / m_voltagel2;
-							I3 = avr_deliv[2] / m_voltagel3;
+							I1 = current(avr_deliv[0], m_voltagel1);
+							I2 = current(avr_deliv[1], m_voltagel2);
+							I3 = current(avr_deliv[2], m_voltagel3);
 							SendCurrentSensor(1, 255, I1, I2, I3, "Delivery Current L1/L2/L3");
 						}
 					}
@@ -730,7 +823,7 @@ bool P1MeterBase::MatchLine()
 					{
 						if ((itt.second.usage > 0) && ((itt.second.usage != itt.second.last_usage) || (difftime(atime, m_lastSendMBusDevice) >= 300)))
 						{
-							SendMeterSensor((uint8_t)itt.first, 1, 255, itt.second.usage, itt.second.name);
+							SendMBusMeter(itt.first, itt.second.name, itt.second.usage);
 							itt.second.last_usage = itt.second.usage;
 							m_lastSendMBusDevice = atime;
 						} //water
@@ -784,7 +877,8 @@ bool P1MeterBase::MatchLine()
 			}
 			else
 			{
-				std::string vString = l_buffer + t->start;
+				// a shorter line would leave the bytes of an earlier one after the start position
+				std::string vString = (strlen(l_buffer) > t->start) ? l_buffer + t->start : "";
 
 				size_t ePos = vString.find_first_of("*)");
 				if (ePos == std::string::npos)
@@ -817,23 +911,33 @@ bool P1MeterBase::MatchLine()
 				switch (t->type)
 				{
 				case P1TYPE_VERSION:
+					if (t->width == 5)
+						m_bEmucsVersion = true;
 					if (m_p1version == 0)
 					{
-						m_p1version = sValue.at(0) - 0x30;
 						char szVersion[12];
 						if (t->width == 5)
 						{
-							// Belgian meter
-							sprintf(szVersion, "ESMR %c.%c.%c", sValue.at(0), sValue.at(1), sValue.at(2));
+							// Belgian meters are based on DSMR 5, some of them send this version hex encoded
+							m_p1version = 5;
+							std::string version = sValue;
+							if (version.size() > 5)
+							{
+								version.clear();
+								for (size_t pos = 0; pos + 1 < sValue.size(); pos += 2)
+									version += static_cast<char>(std::stoi(sValue.substr(pos, 2), nullptr, 16));
+							}
+							Log(LOG_STATUS, "Meter reports e-MUCS version %s", version.c_str());
 						}
 						else // if (t->width == 2)
 						{
 							// Dutch meter
+							m_p1version = sValue.at(0) - 0x30;
 							sprintf(szVersion, "ESMR %c.%c", sValue.at(0), sValue.at(1));
 							if (m_p1version < 5)
 								szVersion[0] = 'D';
+							Log(LOG_STATUS, "Meter reports as %s", szVersion);
 						}
-						Log(LOG_STATUS, "Meter reports as %s", szVersion);
 					}
 					break;
 				case P1TYPE_MBUSDEVICETYPE:
@@ -890,13 +994,15 @@ bool P1MeterBase::MatchLine()
 					m_p1_mbus_channel = l_buffer[2];
 					break;
 				case P1TYPE_POWERUSAGE:
+					if (l_buffer[2] == '1')
+						m_bChannel1 = true;
 					temp_usage = (unsigned long)std::llround(std::stod(sValue) * unitFactor);
 					if (l_buffer[8] == 0x30)
 						m_total_usage = temp_usage; // total of all tariffs
 					else if (l_buffer[8] == 0x31)
-						m_tariff1_usage = temp_usage; // counter 1 is updated at the end of the telegram
+						m_tariff1_usage = temp_usage; // the counters are updated at the end of the telegram
 					else if (l_buffer[8] == 0x32)
-						UpdateEnergyCounter(m_power.powerusage2, temp_usage);
+						m_tariff2_usage = temp_usage;
 					break;
 				case P1TYPE_POWERDELIV:
 					temp_usage = (unsigned long)std::llround(std::stod(sValue) * unitFactor);
@@ -905,22 +1011,11 @@ bool P1MeterBase::MatchLine()
 					else if (l_buffer[8] == 0x31)
 						m_tariff1_deliv = temp_usage;
 					else if (l_buffer[8] == 0x32)
-						UpdateEnergyCounter(m_power.powerdeliv2, temp_usage);
+						m_tariff2_deliv = temp_usage;
 					break;
 				case P1TYPE_TARIFF_INDICATOR:
-				{
-					int act_tariff = std::stoi(sValue);
-					bool bReloadHourPrice = false;
-					if (m_current_tariff != act_tariff)
-					{
-						Log(LOG_STATUS, "Current electricity tariff: %s", (act_tariff == 1) ? "Low" : "High");
-						bReloadHourPrice = true;
-					}
-					m_current_tariff = act_tariff;
-					if (bReloadHourPrice)
-						m_mainworker.HandleHourPrice();
-				}
-				break;
+					m_telegram_tariff = std::stoi(sValue);
+					break;
 				case P1TYPE_USAGECURRENT:
 					temp_usage = (unsigned long)(std::stof(sValue) * unitFactor); // Watt
 					if (temp_usage < P1MAXTOTALPOWER)
@@ -1024,13 +1119,36 @@ bool P1MeterBase::MatchLine()
 					if (temp_power < P1MAXPHASEPOWER)
 						m_powerdell3 = temp_power; //Power Used L3;
 					break;
+				case P1TYPE_DEMAND:
+					temp_power = std::stof(sValue) * unitFactor;
+					if ((temp_power >= 0) && (temp_power < P1MAXTOTALPOWER))
+						m_demand_quarter = std::round(temp_power);
+					break;
+				case P1TYPE_DEMANDMAX:
+				{
+					// the value comes after the time of the peak, which has no fixed length
+					const char* pValue = strrchr(l_buffer, '(');
+					const char* pUnit = (pValue != nullptr) ? strchr(pValue, '*') : nullptr;
+					if (pUnit == nullptr)
+						break;
+					temp_power = std::stof(pValue + 1) * ((strncmp(pUnit, "*W", 2) == 0) ? 1.0F : 1000.0F);
+					if ((temp_power >= 0) && (temp_power < P1MAXTOTALPOWER))
+						m_demand_peak = std::round(temp_power);
+					break;
+				}
 				case P1TYPE_GASTIMESTAMP:
 					m_gastimestamp = sValue;
 					break;
 				case P1TYPE_GASUSAGE:
 				case P1TYPE_MBUSUSAGEDSMR4:
 					temp_float = std::stof(sValue);
-					temp_usage = (unsigned long)(temp_float * 1000.0F);
+					// a float cannot hold every liter of a meter above 16777 m3
+					{
+						const double dUsage = std::stod(sValue) * 1000.0;
+						if (!((dUsage >= 0) && (dUsage <= UINT32_MAX)))
+							break; // not a possible counter value
+						temp_usage = (unsigned long)std::llround(dUsage);
+					}
 
 					if (
 						(t->type == P1TYPE_GASUSAGE)
@@ -1120,7 +1238,8 @@ bool P1MeterBase::CheckCRC()
 		return true;
 	}
 
-	if (l_buffer[5] != 0)
+	// some meters send the CRC without a leading zero, so fewer than 4 characters are fine
+	if (strlen(l_buffer) > 5)
 	{
 		// trailing characters after CRC
 		Log(LOG_NORM, "Dismiss incoming - CRC value in message has trailing characters");
@@ -1144,7 +1263,8 @@ bool P1MeterBase::CheckCRC()
 	{
 		Log(LOG_NORM, "Dismiss incoming - CRC failed");
 	}
-	return (m_runningCRC == m_crc16);
+	m_bCrcVerified = (m_runningCRC == m_crc16);
+	return m_bCrcVerified;
 }
 
 void P1MeterBase::SendTextSensorWhenDifferent(const int ID, const int value, int& cmp_value, const std::string& Name)
@@ -1195,13 +1315,15 @@ bool P1MeterBase::ParseP1EncryptedData(const uint8_t p1_byte)
 	case P1EcryptionState::readPayloadLength:
 		m_dataLength <<= 8;
 		m_dataLength |= int(p1_byte);
-		if (m_dataLength > 2000)
+		if (m_currentBytePosition >= m_changeToNextStateAt)
 		{
-			//something is not right here
-			m_p1_encryption_state = P1EcryptionState::readSystemTitleLength;
-		}
-		else if (m_currentBytePosition >= m_changeToNextStateAt)
-		{
+			// security byte, frame counter, payload and authentication tag
+			if ((m_dataLength <= 1 + 4 + GCMTagLength) || (m_dataLength > P1MAXTELEGRAMSIZE + 1 + 4 + GCMTagLength))
+			{
+				//something is not right here
+				m_p1_encryption_state = P1EcryptionState::waitingForStartByte;
+				break;
+			}
 			m_p1_encryption_state = P1EcryptionState::readSeparator30;
 			m_changeToNextStateAt++;
 		}
@@ -1271,117 +1393,115 @@ bool P1MeterBase::ParseP1EncryptedData(const uint8_t p1_byte)
 
 void P1MeterBase::ParseP1Data(const uint8_t* pDataIn, const int LenIn, const bool disable_crc, int ratelimit)
 {
-	const uint8_t* pData = pDataIn;
-	int Len = LenIn;
+	m_ratelimit = ratelimit;
 
-	if (m_bIsEncrypted)
+	if (!m_bIsEncrypted)
 	{
-		int tLen = 0;
-		while (tLen < LenIn)
-		{
-			if (ParseP1EncryptedData(pDataIn[tLen]))
-			{
-				try
-				{
-					//We have a complete Telegram
-					std::string iv, cipherText;
-					iv.reserve(m_systemTitle.size() + 4);
-					cipherText.reserve(m_dataPayload.size() + GCMTagLength);
-
-					iv.append(m_systemTitle.begin(), m_systemTitle.end());
-					iv.append(1, (m_frameCounter & 0xFF000000) >> 24);
-					iv.append(1, (m_frameCounter & 0x00FF0000) >> 16);
-					iv.append(1, (m_frameCounter & 0x0000FF00) >> 8);
-					iv.append(1, m_frameCounter & 0x000000FF);
-
-					cipherText.append(m_dataPayload.begin(), m_dataPayload.end());
-					cipherText.append(m_gcmTag.begin(), m_gcmTag.end());
-
-					size_t neededDecryptBufferSize = std::min(2048, static_cast<int>(cipherText.size() + 16));
-					if (neededDecryptBufferSize > m_DecryptBufferSize)
-					{
-						delete[] m_pDecryptBuffer;
-
-						m_DecryptBufferSize = neededDecryptBufferSize;
-						m_pDecryptBuffer = new uint8_t[m_DecryptBufferSize];
-						if (m_pDecryptBuffer == nullptr)
-							return;
-					}
-					memset(m_pDecryptBuffer, 0, m_DecryptBufferSize);
-
-					EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-					if (ctx == nullptr)
-						return;
-					EVP_DecryptInit_ex(ctx, EVP_aes_128_gcm(), nullptr, nullptr, nullptr);
-					EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, static_cast<int>(iv.size()), nullptr);
-
-					EVP_DecryptInit_ex(ctx, nullptr, nullptr, (const unsigned char*)m_szHexKey.data(),
-						(const unsigned char*)iv.c_str());
-
-					int outlen = 0;
-					// std::vector<char> m_szDecodeAdd = HexToBytes(_szDecodeAdd);
-					// EVP_DecryptUpdate(ctx, nullptr, &outlen, (const uint8_t*)m_szDecodeAdd.data(),
-					// m_szDecodeAdd.size());
-					EVP_DecryptUpdate(ctx, (uint8_t*)m_pDecryptBuffer, &outlen, (uint8_t*)cipherText.c_str(), static_cast<int>(cipherText.size()));
-					EVP_CIPHER_CTX_free(ctx);
-					if (outlen <= 0)
-						return;
-					/*
-										CryptoPP::GCM< CryptoPP::AES >::Decryption decryptor;
-										decryptor.SetKeyWithIV((uint8_t*)m_szHexKey.data(), 16, (uint8_t*)iv.c_str(), 12);
-										decryptor.ProcessData(m_pDecryptBuffer, (uint8_t*)cipherText.c_str(), cipherText.size());
-					*/
-					pData = m_pDecryptBuffer;
-					Len = static_cast<int>(strlen((const char*)m_pDecryptBuffer));
-				}
-				catch (const std::exception& e)
-				{
-					Log(LOG_ERROR, "P1Meter: Error decrypting payload (%s)", e.what());
-				}
-				break;
-			}
-			tLen++;
-		}
-		if (tLen >= LenIn)
-			return; //not ready with payload
+		ParsePlainP1Data(pDataIn, LenIn, disable_crc);
+		return;
 	}
 
+	// one block can hold the end of a frame and the start of the next one
+	for (int ii = 0; ii < LenIn; ii++)
+	{
+		if (ParseP1EncryptedData(pDataIn[ii]))
+			DecryptP1Telegram(disable_crc);
+	}
+}
+
+void P1MeterBase::DecryptP1Telegram(const bool disable_crc)
+{
+	std::string iv = m_systemTitle;
+	iv.append(1, (m_frameCounter & 0xFF000000) >> 24);
+	iv.append(1, (m_frameCounter & 0x00FF0000) >> 16);
+	iv.append(1, (m_frameCounter & 0x0000FF00) >> 8);
+	iv.append(1, m_frameCounter & 0x000000FF);
+
+	// The authentication tag (m_gcmTag) is not verified, that would need the authentication key as well.
+	// The telegram is protected by its own CRC.
+	std::vector<uint8_t> plain(m_dataPayload.size() + 16);
+
+	EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+	if (ctx == nullptr)
+		return;
+	int outlen = 0;
+	const bool bOk = (m_szHexKey.size() == 16)
+		&& (EVP_DecryptInit_ex(ctx, EVP_aes_128_gcm(), nullptr, nullptr, nullptr) == 1)
+		&& (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, static_cast<int>(iv.size()), nullptr) == 1)
+		&& (EVP_DecryptInit_ex(ctx, nullptr, nullptr, (const unsigned char*)m_szHexKey.data(), (const unsigned char*)iv.c_str()) == 1)
+		&& (EVP_DecryptUpdate(ctx, plain.data(), &outlen, (const unsigned char*)m_dataPayload.data(), static_cast<int>(m_dataPayload.size())) == 1);
+	EVP_CIPHER_CTX_free(ctx);
+
+	if (!bOk || (outlen <= 0) || (plain[0] != '/'))
+	{
+		Log(LOG_NORM, "Dismiss incoming - telegram could not be decrypted, check the decryption key");
+		return;
+	}
+	ParsePlainP1Data(plain.data(), outlen, disable_crc);
+}
+
+void P1MeterBase::StartTelegram(const bool disable_crc)
+{
+	// New telegram detected ('/'). If the previous telegram's '!' line is still pending in l_buffer
+	// (e.g. data arrived split across two calls), validate it against m_runningCRC before resetting
+	// state, m_runningCRC still holds the previous message's accumulated value at this point.
+	// An oversized line fills l_buffer completely and leaves no room for the terminator.
+	if ((l_buffer[0] == 0x21) && !l_exclmarkfound && (m_linecount > 0) && (l_bufferpos > 0) && (l_bufferpos < sizeof(l_buffer)))
+	{
+		Log(LOG_STATUS, "WARNING: got new message but buffer still contains unprocessed data from previous message.");
+		l_buffer[l_bufferpos] = 0;
+		if (disable_crc || CheckCRC())
+		{
+			MatchLine();
+		}
+	}
+	m_linecount = 1;
+	l_bufferpos = 0;
+	m_runningCRC = 0;
+	m_crcDone = false;
+	m_msgLen = 0;
+	m_exclmarkfound = 0;
+	m_p1_mbus_type = P1MBusType::deviceType_Unknown;
+	ResetTelegramCounters();
+}
+
+void P1MeterBase::ParsePlainP1Data(const uint8_t* pData, const int Len, const bool disable_crc)
+{
 	int ii = 0;
-	m_ratelimit = ratelimit;
 	// a new message should not start with an empty line, but just in case it does (crude check is sufficient here)
-	while ((m_linecount == 0) && (pData[ii] < 0x10))
+	while ((ii < Len) && (m_linecount == 0) && (pData[ii] < 0x10))
 	{
 		ii++;
 	}
 
-	// New telegram detected ('/'). If the previous telegram's '!' line is still pending in l_buffer
-	// (e.g. data arrived split across two calls), validate it against m_runningCRC before resetting
-	// state — m_runningCRC still holds the previous message's accumulated value at this point.
-	if (pData[ii] == 0x2f)
-	{
-		// an oversized line fills l_buffer completely and leaves no room for the terminator
-		if ((l_buffer[0] == 0x21) && !l_exclmarkfound && (m_linecount > 0) && (l_bufferpos < sizeof(l_buffer)))
-		{
-			Log(LOG_STATUS, "WARNING: got new message but buffer still contains unprocessed data from previous message.");
-			l_buffer[l_bufferpos] = 0;
-			if (disable_crc || CheckCRC())
-			{
-				MatchLine();
-			}
-		}
-		m_linecount = 1;
-		l_bufferpos = 0;
-		m_runningCRC = 0;
-		m_crcDone = false;
-		m_msgLen = 0;
-		m_exclmarkfound = 0;
-		m_p1_mbus_type = P1MBusType::deviceType_Unknown;
-		ResetTelegramCounters();
-	}
+	const int first = ii;
+
+	// a '/' between the parentheses of a value, for example in a text message, is not the start of a telegram
+	auto insideValue = [this]() {
+		const char* end = l_buffer + l_bufferpos;
+		return std::count(static_cast<const char*>(l_buffer), end, '(') > std::count(static_cast<const char*>(l_buffer), end, ')');
+	};
 
 	// single pass: parse lines and accumulate CRC simultaneously
-	while ((ii < Len) && (m_linecount > 0))
+	while (ii < Len)
 	{
+		// A telegram starts with a '/' at the start of a line, and no other line does. The serial port can
+		// deliver single bytes, so the start of a block says nothing about the start of a line. A '/' there is
+		// still accepted when the previous telegram is not ended by a newline.
+		if (pData[ii] == 0x2f)
+		{
+			const bool bStart = (m_linecount == 0)
+				? ((ii == first) || (pData[ii - 1] == 0x0a))
+				: ((l_bufferpos == 0) || ((ii == first) && !insideValue()));
+			if (bStart)
+				StartTelegram(disable_crc);
+		}
+		if (m_linecount == 0)
+		{
+			ii++; // not in a telegram
+			continue;
+		}
+
 		const unsigned char c = pData[ii];
 		ii++;
 
@@ -1407,15 +1527,11 @@ void P1MeterBase::ParseP1Data(const uint8_t* pDataIn, const int LenIn, const boo
 			{
 				// don't try to match empty or oversized lines
 				l_buffer[l_bufferpos] = 0;
-				if (l_buffer[0] == 0x21 && !disable_crc)
+				if (l_buffer[0] == 0x21 && !disable_crc && !CheckCRC())
 				{
-					if (!CheckCRC())
-					{
-						m_linecount = 0;
-						return;
-					}
+					m_linecount = 0;
 				}
-				if (!MatchLine())
+				else if (!MatchLine())
 				{
 					// discard message
 					m_linecount = 0;
@@ -1432,7 +1548,7 @@ void P1MeterBase::ParseP1Data(const uint8_t* pDataIn, const int LenIn, const boo
 				if ((Len > 600) || (pData[0] == 0x21))
 					Log(LOG_NORM, "Dismiss incoming - message oversized");
 				m_linecount = 0;
-				return;
+				continue;
 			}
 			if (l_bufferpos < sizeof(l_buffer))
 			{
