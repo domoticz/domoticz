@@ -290,6 +290,111 @@ void stdlower(std::wstring& inoutstring)
 	std::transform(inoutstring.begin(), inoutstring.end(), inoutstring.begin(), ::towlower);
 }
 
+void stdlower_utf8(std::string& inoutstring)
+{
+	// Locale-independent lowercase for UTF-8 text. stdlower() folds one
+	// byte at a time and towlower() follows the C locale (which Domoticz
+	// never changes), so neither folds letters such as Ü or É. Decode
+	// UTF-8, apply simple case folding for ASCII, Latin-1, Latin
+	// Extended-A, Greek and Cyrillic, and encode back. Bytes that are
+	// not valid UTF-8 are copied through unchanged.
+	std::string result;
+	result.reserve(inoutstring.size());
+	size_t i = 0;
+	while (i < inoutstring.size())
+	{
+		unsigned char lead = static_cast<unsigned char>(inoutstring[i]);
+		unsigned int cp = lead;
+		size_t len = 1;
+		if ((lead & 0xE0) == 0xC0)
+		{
+			cp = lead & 0x1F;
+			len = 2;
+		}
+		else if ((lead & 0xF0) == 0xE0)
+		{
+			cp = lead & 0x0F;
+			len = 3;
+		}
+		else if ((lead & 0xF8) == 0xF0)
+		{
+			cp = lead & 0x07;
+			len = 4;
+		}
+		bool valid = (len == 1) ? (lead < 0x80) : (i + len <= inoutstring.size());
+		if (valid && len > 1)
+		{
+			for (size_t j = 1; j < len; ++j)
+			{
+				unsigned char cont = static_cast<unsigned char>(inoutstring[i + j]);
+				if ((cont & 0xC0) != 0x80)
+				{
+					valid = false;
+					break;
+				}
+				cp = (cp << 6) | (cont & 0x3F);
+			}
+			// Reject overlong encodings, surrogates and out-of-range values
+			if (valid && ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) ||
+			              (len == 4 && (cp < 0x10000 || cp > 0x10FFFF)) ||
+			              (cp >= 0xD800 && cp <= 0xDFFF)))
+				valid = false;
+		}
+		if (!valid)
+		{
+			result += inoutstring[i++];
+			continue;
+		}
+		i += len;
+
+		unsigned int lower = cp;
+		if (cp >= 'A' && cp <= 'Z')
+			lower = cp + 0x20;
+		else if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7)
+			lower = cp + 0x20;
+		else if (cp >= 0x100 && cp <= 0x12F && (cp % 2 == 0))
+			lower = cp + 1;
+		else if (cp >= 0x132 && cp <= 0x137 && (cp % 2 == 0))
+			lower = cp + 1;
+		else if (cp >= 0x139 && cp <= 0x148 && (cp % 2 == 1))
+			lower = cp + 1;
+		else if (cp >= 0x14A && cp <= 0x177 && (cp % 2 == 0))
+			lower = cp + 1;
+		else if (cp == 0x178)
+			lower = 0xFF;
+		else if (cp >= 0x179 && cp <= 0x17E && (cp % 2 == 1))
+			lower = cp + 1;
+		else if ((cp >= 0x391 && cp <= 0x3A1) || (cp >= 0x3A3 && cp <= 0x3AB))
+			lower = cp + 0x20;
+		else if (cp >= 0x400 && cp <= 0x40F)
+			lower = cp + 0x50;
+		else if (cp >= 0x410 && cp <= 0x42F)
+			lower = cp + 0x20;
+
+		if (lower < 0x80)
+			result += static_cast<char>(lower);
+		else if (lower < 0x800)
+		{
+			result += static_cast<char>(0xC0 | (lower >> 6));
+			result += static_cast<char>(0x80 | (lower & 0x3F));
+		}
+		else if (lower < 0x10000)
+		{
+			result += static_cast<char>(0xE0 | (lower >> 12));
+			result += static_cast<char>(0x80 | ((lower >> 6) & 0x3F));
+			result += static_cast<char>(0x80 | (lower & 0x3F));
+		}
+		else
+		{
+			result += static_cast<char>(0xF0 | (lower >> 18));
+			result += static_cast<char>(0x80 | ((lower >> 12) & 0x3F));
+			result += static_cast<char>(0x80 | ((lower >> 6) & 0x3F));
+			result += static_cast<char>(0x80 | (lower & 0x3F));
+		}
+	}
+	inoutstring = result;
+}
+
 std::vector<std::string> GetSerialPorts(bool& bUseDirectPath)
 {
 	bUseDirectPath = false;
