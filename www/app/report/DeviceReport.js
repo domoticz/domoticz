@@ -1,4 +1,4 @@
-define(['app', 'report/CounterReport', 'report/TemperatureReport', 'report/EnergyMultiCounterReport', 'report/RainReport', 'report/WindReport'], function (app) {
+define(['app', 'report/helpers', 'report/CounterReport', 'report/TemperatureReport', 'report/EnergyMultiCounterReport', 'report/RainReport', 'report/WindReport'], function (app, reportHelpers) {
     app.controller('DeviceReportController', function ($route, $routeParams, $location, deviceApi) {
         var vm = this;
         vm.isTemperatureReport = isTemperatureReport;
@@ -92,6 +92,11 @@ define(['app', 'report/CounterReport', 'report/TemperatureReport', 'report/Energ
                 var csDate = vm.customStartDate instanceof Date
                     ? localDateISO(vm.customStartDate)
                     : vm.customStartDate;
+                if (csDate && vm.isMonthView && isCounterReport()) {
+                    var period = reportHelpers.contractPeriod(new Date(csDate + 'T00:00:00'), vm.selectedMonth - 1);
+                    vm.pageName = vm.device.Name + ', ' + period.label;
+                    return;
+                }
                 vm.pageName = vm.isMonthView
                     ? vm.device.Name + ', ' + $.t(monthNames[vm.selectedMonth - 1]) + ' ' + vm.selectedYear
                     : (csDate
