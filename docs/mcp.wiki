@@ -1,6 +1,6 @@
 <blockquote>'''Note:''' This page is maintained in the [https://github.com/domoticz/domoticz/tree/development/docs Domoticz GitHub repository]. Please do not edit it directly on the Wiki.</blockquote>
 
-''Last revised: 2026-05-01 · Domoticz 2026.1 build 17858''
+''Last revised: 2027-01-01 · Domoticz 2027.1''
 
 Domoticz (from version 2026.1) adds built-in support for the [https://modelcontextprotocol.io/specification/2025-06-18 Model Context Protocol] (MCP), allowing AI assistants and LLM clients to monitor and control your home automation system directly — without any external intermediary process.
 
@@ -272,7 +272,7 @@ The following named resources expose a summary of each subsystem:
 |-
 | <code>domoticz://log</code> || Recent system log entries
 |-
-| <code>domoticz://sensor-types</code> || All sensor types available for <code>create_virtual_sensor</code>, with their names and numeric mapped values
+| <code>domoticz://sensor-types</code> || All sensor types available for <code>create_sensor</code>, with their names and numeric mapped values
 |-
 | <code>domoticz://hardware</code> || All configured hardware instances with type, enabled status, and ID
 |-
@@ -316,7 +316,7 @@ Tools are actions an AI agent can invoke. All tools accept and return plain text
 |-
 | <code>get_all_devices</code> || <code>filter</code> (optional: light/temp/weather/utility), <code>hw_idx</code> (optional, integer), <code>include_unused</code> (optional, boolean) || Return a list of devices, optionally filtered by category, hardware adapter IDX, or inclusion of unused/disabled devices. Each entry includes name, type, current value, idx, battery level (if applicable; 255 = no battery), and signal level/RSSI (if applicable).
 |-
-| <code>get_device</code> || <code>name</code> or <code>idx</code> (at least one required) || Return full details for a single device, including hardware, type, current value, last update, battery level (if applicable), and signal level/RSSI (if applicable).
+| <code>get_device</code> || <code>name</code> or <code>idx</code> (at least one required) || Return full details for a single device, including hardware, type, current value, last update, battery level (if applicable), and signal level/RSSI (if applicable). Values are shown the way the device list shows them, including usage, today's counters and the unit.
 |}
 
 === Switch & sensor control ===
@@ -368,9 +368,23 @@ Tools are actions an AI agent can invoke. All tools accept and return plain text
 |-
 | <code>switch_scene</code> || <code>scenename</code> or <code>scene_id</code> (one required), <code>command</code> (required: On/Off) || Activate or deactivate a scene or group by name or IDX.
 |-
-| <code>get_rooms</code> || — || List all configured rooms (plans).
+| <code>get_rooms</code> || — || List all configured rooms (plans) in their display order.
 |-
 | <code>get_room_devices</code> || <code>roomname</code> or <code>room_id</code> (one required) || List all devices assigned to a specific room.
+|-
+| <code>add_room</code> || <code>name</code> (required) || Create a new room (plan). It is placed last in the room order. Returns the new room IDX. Admin only.
+|-
+| <code>update_room</code> || <code>roomname</code> or <code>room_id</code> (one required), <code>new_name</code> (required) || Rename an existing room. Admin only.
+|-
+| <code>delete_room</code> || <code>roomname</code> or <code>room_id</code> (one required) || Permanently delete a room and all its device and scene assignments. The devices and scenes themselves are not deleted. Admin only.
+|-
+| <code>reorder_rooms</code> || <code>order</code> (required, comma separated room IDXs, e.g. <code>3,1,2</code>) || Set the display order of the rooms. Rooms not listed keep their relative order and are placed after the listed ones. Admin only.
+|-
+| <code>add_room_devices</code> || <code>roomname</code> or <code>room_id</code> (one required), <code>device_ids</code> and/or <code>scene_ids</code> (comma separated IDXs) || Assign devices and/or scenes to a room. Entries already in the room are skipped; new entries are placed at the end. Admin only.
+|-
+| <code>remove_room_devices</code> || <code>roomname</code> or <code>room_id</code> (one required), <code>device_ids</code> and/or <code>scene_ids</code> (comma separated IDXs) || Remove devices and/or scenes from a room. The devices and scenes themselves are not deleted. Admin only.
+|-
+| <code>reorder_room_devices</code> || <code>roomname</code> or <code>room_id</code> (one required), <code>order</code> (required, e.g. <code>12,S2,15</code>) || Set the order of the devices and scenes inside a room. A plain number is a device IDX, a number prefixed with S is a scene IDX. Entries not listed keep their relative order and are placed after the listed ones. Admin only.
 |-
 | <code>get_scene_devices</code> || <code>scenename</code> or <code>scene_id</code> (one required) || List the devices and commands that make up a specific scene.
 |-
@@ -385,11 +399,13 @@ Tools are actions an AI agent can invoke. All tools accept and return plain text
 |-
 | <code>rename_device</code> || <code>name</code> or <code>idx</code> (one required), <code>new_name</code> (required) || Rename a device.
 |-
-| <code>delete_device</code> || <code>name</code> or <code>idx</code> (one required) || Hide a device (sets Used=0; does not permanently delete data).
 |-
-| <code>create_virtual_sensor</code> || <code>hw_idx</code> (required), <code>sensorname</code> (required), <code>sensortype</code> (required, integer) || Create a new virtual sensor on a virtual hardware adapter. Common sensor types: 80=Temperature, 81=Humidity, 5=Text, 6=Switch, 113=Counter.
+| <code>delete_device</code> || <code>name</code> or <code>idx</code> (one required) || Permanently delete a device and all its associated data (logs, history, scene and timer references). This cannot be undone. To only hide a device, use <code>hide_device</code>. Admin only.
 |-
-| <code>update_device_value</code> || <code>name</code> or <code>idx</code> (one required), <code>nvalue</code> (required, integer), <code>svalue</code> (optional, string) || Directly update the value of a device (useful for virtual sensors).
+| <code>hide_device</code> || <code>name</code> or <code>idx</code> (one required) || Hide a device by setting its Used flag to 0. The device and its data are kept and it can be enabled again later. Admin only.
+| <code>create_sensor</code> || <code>hw_idx</code> (required), <code>sensorname</code> (required), <code>sensortype</code> (required, name or numeric value), <code>sensoroptions</code> (required for Custom Sensor: the unit or axis label) || Create a new virtual sensor on a virtual hardware adapter. <code>sensortype</code> is a sensor type name (for example <code>Wind</code>, <code>Temperature</code>, <code>Switch</code>) or its numeric mapped value; read <code>domoticz://sensor-types</code> for the full list. Also available as <code>create_virtual_sensor</code> and <code>create_device</code>. Admin only.
+|-
+| <code>update_device_value</code> || <code>name</code> or <code>idx</code> (one required), <code>nvalue</code> (required, integer), <code>svalue</code> (optional, string) || Directly update the value of a device (useful for virtual sensors). Admin only.
 |}
 
 === History ===
@@ -398,9 +414,9 @@ Tools are actions an AI agent can invoke. All tools accept and return plain text
 |-
 ! Tool !! Parameters !! Description
 |-
-| <code>get_sensor_history</code> || <code>name</code> or <code>idx</code> (one required), <code>days</code> (optional, default 7), <code>start_date</code> / <code>end_date</code> (optional, YYYY-MM-DD), <code>count</code> (optional, 1–500) || Retrieve history for any device. For '''sensors''' (temperature, humidity, barometer, rain, wind, UV, percentage, fan, P1 smart meter, energy/kWh, gas, water, counters): returns daily aggregated min/avg/max calendar data. Specify <code>days</code> for a trailing window or <code>start_date</code>+<code>end_date</code> for a custom range. For '''switches and text/alert devices''': returns on/off/dim/text event log entries from <code>LightingLog</code>, including the triggering user. For scene/group activation history use <code>get_scene_history</code> instead. Use <code>count</code> for the last N events regardless of date, or <code>days</code>/<code>start_date</code>+<code>end_date</code> for a date-filtered log.
+| <code>get_sensor_history</code> || <code>name</code> or <code>idx</code> (one required), <code>days</code> (optional, default 7), <code>start_date</code> / <code>end_date</code> (optional, YYYY-MM-DD), <code>count</code> (optional, 1–500) || Retrieve history for any device. For '''sensors''' (temperature, humidity, barometer, rain, wind, UV, percentage, fan, P1 smart meter, energy/kWh, gas, water, counters): returns daily aggregated min/avg/max calendar data; energy, gas and water counters also include the day price. Specify <code>days</code> for a trailing window or <code>start_date</code>+<code>end_date</code> for a custom range. For '''switches and text/alert devices''': returns on/off/dim/text event log entries from <code>LightingLog</code>, including the triggering user. For scene/group activation history use <code>get_scene_history</code> instead. Use <code>count</code> for the last N events regardless of date, or <code>days</code>/<code>start_date</code>+<code>end_date</code> for a date-filtered log.
 |-
-| <code>get_sensor_short_log</code> || <code>name</code> or <code>idx</code> (one required), <code>hours</code> (optional, 1–168, default 24), <code>count</code> (optional, 1–1000) || Retrieve recent high-resolution measurements at ~5-minute intervals. Use this for today's data, the last 24 hours, or the last N readings. Short-log data is kept for a configurable number of days (default: 1 day). Not applicable to switches, text devices, or scenes — use <code>get_sensor_history</code> for multi-day or long-term data.
+| <code>get_sensor_short_log</code> || <code>name</code> or <code>idx</code> (one required), <code>hours</code> (optional, 1–168, default 24), <code>count</code> (optional, 1–1000) || Retrieve recent high-resolution measurements at ~5-minute intervals. P1 smart meter values are named (import and export per tariff in kWh, power in W). Use this for today's data, the last 24 hours, or the last N readings. Short-log data is kept for a configurable number of days (default: 1 day). Not applicable to switches, text devices, or scenes — use <code>get_sensor_history</code> for multi-day or long-term data.
 |}
 
 === User variables ===
@@ -428,7 +444,11 @@ Tools are actions an AI agent can invoke. All tools accept and return plain text
 |-
 | <code>get_hardware</code> || — || List all configured hardware adapters with their type, address and enabled status.
 |-
-| <code>get_settings</code> || — || Return key system configuration values (title, location, temperature scale, language, etc.).
+| <code>get_hardware_status</code> || <code>hw_idx</code> (optional) || Return the runtime status of the hardware adapters: enabled, started, last heartbeat, last data received, data timeout, number of devices and the most recent device update. Use this to find out why devices of an adapter stopped updating. Admin only.
+|-
+| <code>get_settings</code> || — || Return key system configuration values (title, location, temperature scale, language, etc.), including the devices selected in the Energy Dashboard settings. Admin only.
+|-
+| <code>get_energy_summary</code> || — || Return today's energy flows for the devices selected in the Energy Dashboard settings: grid import and export, solar, battery charge and discharge, house consumption, how the energy flowed between grid, solar, battery and house, and the self-sufficiency (share of the house consumption not taken from the grid). Also today's gas and water usage when those devices are selected.
 |-
 | <code>get_sun_times</code> || — || Full solar data for today: sunrise, sunset, dawn, dusk, solar noon, civil/nautical twilight times and day length.
 |-
@@ -606,7 +626,7 @@ Sessions are created by <code>initialize</code> and terminated by:
 * SSE sessions are pruned after 1 hour of inactivity. Long-running AI agents should periodically send a request to keep the session alive.
 * The minimum log forwarding level is <code>error</code>. Status and debug messages from Domoticz are intentionally not forwarded to avoid flooding AI clients during normal operation.
 * The <code>send_notification</code> tool sends to real devices (phone, email, etc.). Avoid invoking it in automated loops.
-* The <code>delete_device</code> tool hides a device (sets Used=0) rather than permanently deleting it. Historical data is preserved.
+* The <code>delete_device</code> tool permanently deletes a device and its data. Use <code>hide_device</code> to hide a device and keep its history.
 * The <code>create_event</code> and <code>update_event</code> tools take effect immediately — the event system reloads after each change.
 * Device and scene names passed to tools are matched exactly (case-sensitive). All tools that accept a name also accept a numeric <code>idx</code> parameter as an alternative — use whichever is more convenient. Command values like On/Off/Open/Close are normalised automatically (case-insensitive).
 * Signal level (RSSI) is reported for wireless devices as <code>rssi=&lt;value&gt;</code> (compact format in list tools) or <code>SignalLevel: &lt;value&gt;</code> (detail format in <code>get_device</code>). The value 12 is the default/unknown value and is omitted from output.
