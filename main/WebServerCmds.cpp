@@ -3920,9 +3920,11 @@ namespace http
 
 				m_mainworker.HandleHourPrice();
 
-				int EnergyDivider = atoi(request::findValue(&req, "EnergyDivider").c_str());
-				if (EnergyDivider < 1)
-					EnergyDivider = 1000;
+				// Only a plain whole number counts: "1.000" or "1,000" must not be read as 1
+				const std::string szEnergyDivider = request::findValue(&req, "EnergyDivider");
+				char* pEndDivider = nullptr;
+				long lEnergyDivider = strtol(szEnergyDivider.c_str(), &pEndDivider, 10);
+				int EnergyDivider = ((pEndDivider != szEnergyDivider.c_str()) && (*pEndDivider == 0) && (lEnergyDivider >= 1) && (lEnergyDivider <= 1000000)) ? int(lEnergyDivider) : 1000;
 				m_sql.UpdatePreferencesVar("MeterDividerEnergy", EnergyDivider); cntSettings++;
 				int GasDivider = atoi(request::findValue(&req, "GasDivider").c_str());
 				if (GasDivider < 1)

@@ -3696,7 +3696,10 @@ namespace http
 							result2 = m_sql.safe_query("SELECT Value FROM Meter WHERE (DeviceRowID='%q' AND Date>='%q') ORDER BY Date LIMIT 1", sd[0].c_str(), szDate);
 							if (!result2.empty())
 							{
-								float divider = m_sql.GetCounterDivider(int(metertype), int(dType), float(AddjValue2));
+								// The current total above is always Wh -> kWh, and the Meter table holds the same Wh
+								// (x100 for ENERGY and POWER), so the start of the day is scaled the same way. The
+								// RFXMeter/counter divider of the settings does not apply to these devices.
+								const double divider = ((dType == pTypeENERGY) || (dType == pTypePOWER)) ? 100000.0 : 1000.0;
 
 								std::vector<std::string> sd2 = result2[0];
 								double minimum = atof(sd2[0].c_str()) / divider;
