@@ -8,6 +8,7 @@ on:
 env:
   Vcmake: 4.1.2
   Vboost: 1.83.0
+  Vboost_: 1_83_0
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
