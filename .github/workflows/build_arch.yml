@@ -93,13 +93,7 @@ jobs:
               export PATH=/usr/local/bin:$PATH;
               ;;
             armv7)
-              curl -sSL https://github.com/Kitware/CMake/releases/download/v"${{ env.Vcmake }}"/cmake-"${{ env.Vcmake }}".tar.gz -o cmake.tar.gz;
-              tar xf cmake.tar.gz;
-              cd cmake-"${{ env.Vcmake }}";
-              ./configure;
-              make install  >> /dev/null 2>&1;
-              export PATH=/usr/local/bin:$PATH;
-              cd ..;
+              apt-get -y install cmake;
               ;;
             esac
           wget --no-check-certificate https://archives.boost.io/release/"${{ env.Vboost }}"/source/boost_"${{ env.Vboost_ }}".tar.gz >> /dev/null 2>&1
@@ -135,13 +129,7 @@ jobs:
               export PATH=/usr/local/bin:$PATH;
               ;;
             armv7)
-              curl -sSL https://github.com/Kitware/CMake/releases/download/v"${{ env.Vcmake }}"/cmake-"${{ env.Vcmake }}".tar.gz -o cmake.tar.gz;
-              tar xf cmake.tar.gz;
-              cd cmake-"${{ env.Vcmake }}";
-              ./configure;
-              make install  >> /dev/null 2>&1;
-              export PATH=/usr/local/bin:$PATH;
-              cd ..;
+              apt-get -y install cmake;
               ;;
             esac
           wget --no-check-certificate https://archives.boost.io/release/"${{ env.Vboost }}"/source/boost_"${{ env.Vboost_ }}".tar.gz >> /dev/null 2>&1
@@ -156,7 +144,7 @@ jobs:
           chown -R $(whoami): /build/src || true
           git config --global --add safe.directory /build/src
           cmake -DCMAKE_BUILD_TYPE=Release CMakeLists.txt
-          make
+          make -j$(nproc)
 
     # Packaging
     - name: package domoticz
