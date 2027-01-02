@@ -55,7 +55,7 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
             });
 
             var today = new Date(); today.setHours(0,0,0,0);
-            var futurePeriods = periods.filter(function(p) { return p.start >= today; });
+            var futurePeriods = periods.filter(function(p) { return p.start >= today && !p.days.length; });
             var hasFuturePeriods = futurePeriods.length > 0;
 
             // TODO: implement meter replacement detection

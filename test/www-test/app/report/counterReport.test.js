@@ -49,4 +49,20 @@ test('a custom period shows the daily readings across the month boundary', async
     assert.equal(year.items.length, 12);
     assert.equal(year.usage, 66);
     assert.equal(await report.fetch(device, 'custom', 1, page.customStartDate), null);
+
+    // A period that starts today with a reading shows that reading, not last year's estimate.
+    const now = new Date();
+    const iso = year => [year, now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+    const today = iso(now.getFullYear());
+    const firstDay = factory(Promise, {
+        async sendCommand(command, params) {
+            if (command === 'getcosts') return { CostGas: 5000 };
+            return { result: [params.actstart === today ? { d: today, v: '2', c: '2' }
+                : { d: params.actstart, v: '40', c: '40' }] };
+        }
+    });
+    const month = await firstDay.fetch(device, 'custom', 1, today);
+    assert.equal(month.items.length, 1);
+    assert.equal(month.usage, 2);
+    assert.equal(month.cost, 1);
 });
