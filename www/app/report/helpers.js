@@ -3,6 +3,7 @@ define(function() {
         addTrendData: addTrendData,
         trendIconHtml: trendIconHtml,
         addOneYear: addOneYear,
+        contractPeriod: contractPeriod,
         formatContractMonthLabel: formatContractMonthLabel,
         exportTableToExcel: exportTableToExcel,
         exportTableToCSV: exportTableToCSV,
@@ -109,6 +110,12 @@ define(function() {
         return d.getFullYear() + '-'
              + String(d.getMonth() + 1).padStart(2, '0') + '-'
              + String(d.getDate()).padStart(2, '0');
+    }
+
+    function contractPeriod(base, index) {
+        var start = new Date(base.getFullYear(), base.getMonth() + index, base.getDate());
+        var end = new Date(base.getFullYear(), base.getMonth() + index + 1, base.getDate());
+        return { start: start, end: end, label: formatContractMonthLabel(start, end) };
     }
 
     function formatContractMonthLabel(start, end) {

@@ -17,25 +17,16 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
                  + String(d.getDate()).padStart(2, '0');
         }
 
-        function formatContractMonthLabel(start, end) {
-            var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-            var endDay = new Date(end.getTime() - 1); // last ms of previous day
-            return monthNames[start.getMonth()] + ' ' + start.getDate()
-                 + ' \u2013 ' + monthNames[endDay.getMonth()] + ' ' + endDay.getDate()
-                 + ' ' + endDay.getFullYear();
-        }
-
         function getContractMonthData(rawData, cost, startDateISO, prevYearData) {
             var base = new Date(startDateISO + 'T00:00:00');
             var periods = [];
             for (var i = 0; i < 12; i++) {
-                var pStart = new Date(base.getFullYear(), base.getMonth() + i, base.getDate());
-                var pEnd   = new Date(base.getFullYear(), base.getMonth() + i + 1, base.getDate());
+                var period = reportHelpers.contractPeriod(base, i);
                 periods.push({
-                    start:       pStart,
-                    end:         pEnd,
-                    label:       formatContractMonthLabel(pStart, pEnd),
-                    date:        +pStart,
+                    start:       period.start,
+                    end:         period.end,
+                    label:       period.label,
+                    date:        +period.start,
                     periodIndex: i + 1,
                     days:        [],
                     usage:       0,
@@ -53,7 +44,7 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
                         var dayUsage = parseFloat(item.v) || 0;
                         var cprice   = parseFloat(item.p);
                         var dayCost  = (cprice !== 0 && !isNaN(cprice)) ? cprice : dayUsage * cost;
-                        periods[i].days.push({ date: item.d, usage: dayUsage, counter: parseFloat(item.c) || 0, cost: dayCost });
+                        periods[i].days.push({ date: Date.parse(item.d.substring(0, 10)), usage: dayUsage, counter: parseFloat(item.c) || 0, cost: dayCost });
                         periods[i].usage   += dayUsage;
                         periods[i].cost    += dayCost;
                         var dc = parseFloat(item.c);
@@ -64,7 +55,7 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
             });
 
             var today = new Date(); today.setHours(0,0,0,0);
-            var futurePeriods = periods.filter(function(p) { return p.start >= today; });
+            var futurePeriods = periods.filter(function(p) { return p.start >= today && !p.days.length; });
             var hasFuturePeriods = futurePeriods.length > 0;
 
             // TODO: implement meter replacement detection
@@ -177,7 +168,11 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
                         ? prevStats.result
                         : null;
                     var contractData = getContractMonthData(stats.result, cost, customStartDate, prevYearData);
-                    source = contractData;
+                    source = month ? contractData.months[month - 1] : contractData;
+                    if (month) {
+                        if (!source || !source.days.length) { return null; }
+                        source.days = reportHelpers.addTrendData(source.days, 'usage');
+                    }
                 } else {
                     var data = getGroupedData(stats.result, cost);
                     source = month
@@ -196,7 +191,7 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
                     usage:           source.usage,
                     decimals:        (device.SwitchTypeVal === 3) ? device.Divider.numDecimalsDiv1() : 3,
                     counter:         month ? source.counter : parseFloat(stats.counter),
-                    items:           customStartDate ? source.months : (month ? source.days : source.months),
+                    items:           month ? source.days : source.months,
                     customStartDate: customStartDate,
                     forecastFullYear: source.forecastFullYear || null,
                     meterReplaced:   source.meterReplaced || false,
@@ -375,7 +370,11 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
                 columns.push({
                     title: $.t('Day'),
                     data: 'date',
-                    render: function (data) {
+                    render: function (data, type) {
+                        if (vm.data.customStartDate) {
+                            if (type === 'sort' || type === 'type') { return data; }
+                            return dateFormat(data, 'UTC:dd.mm.');
+                        }
                         return $.t(dateFormat(data, 'UTC:d'));
                     }
                 });
@@ -394,6 +393,7 @@ define(['app', 'report/helpers'], function (app, reportHelpers) {
                     render: function (data, type, row) {
                         if (type === 'sort' || type === 'type') { return data; }  // sort by raw timestamp
                         if (vm.data && vm.data.customStartDate) {
+                            if (!row.days.length) { return row.label; }
                             var link = '<a href="#/Devices/' + vm.device.idx + '/Report/'
                                      + 'custom-' + vm.data.customStartDate + '/' + (row.periodIndex || '')
                                      + '"><i class="fa-solid fa-chevron-right dz-chrome-icon dz-act-edit"></i></a>';
