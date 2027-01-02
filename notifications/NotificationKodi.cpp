@@ -5,6 +5,7 @@
 #include "xmbcclient.h"
 #include "../main/RFXNames.h"
 #include "../main/SQLHelper.h"
+#include "../main/WebAssets.h"
 
 extern std::string szWWWFolder;
 
@@ -85,7 +86,7 @@ std::string CNotificationKodi::GetIconFile(const std::string& ExtraData)
 	{
 		//		_log.Log(LOG_NORM, "Image data found in extra data: %s, %d", ExtraData.c_str(), posImage);
 		posImage += 7;
-		szImageFile = szWWWFolder + "/images/" + ExtraData.substr(posImage, ExtraData.find('|', posImage) - posImage) + ".png";
+		szImageFile = ImageFile(ExtraData.substr(posImage, ExtraData.find('|', posImage) - posImage) + ".png");
 		if (file_exist(szImageFile.c_str()))
 		{
 			//			_log.Log(LOG_NORM, "Icon file to be used: %s", szImageFile.c_str());
@@ -172,7 +173,7 @@ std::string CNotificationKodi::GetIconFile(const std::string& ExtraData)
 		default:
 			szTypeImage = "logo";
 		}
-		szImageFile = szWWWFolder + "/images/" + szTypeImage + "_" + szStatus + ".png";
+		szImageFile = ImageFile(szTypeImage + "_" + szStatus + ".png");
 		if (file_exist(szImageFile.c_str()))
 		{
 			//			_log.Log(LOG_NORM, "Icon file to be used: %s", szImageFile.c_str());
@@ -180,7 +181,7 @@ std::string CNotificationKodi::GetIconFile(const std::string& ExtraData)
 		}
 		//		_log.Log(LOG_NORM, "File does not exist:  %s", szImageFile.c_str());
 
-		szImageFile = szWWWFolder + "/images/" + szTypeImage + ((szStatus == "Off") ? "-off" : "-on") + ".png";
+		szImageFile = ImageFile(szTypeImage + ((szStatus == "Off") ? "-off" : "-on") + ".png");
 		if (file_exist(szImageFile.c_str()))
 		{
 			//			_log.Log(LOG_NORM, "Icon file to be used: %s", szImageFile.c_str());
@@ -188,7 +189,7 @@ std::string CNotificationKodi::GetIconFile(const std::string& ExtraData)
 		}
 		//		_log.Log(LOG_NORM, "File does not exist:  %s", szImageFile.c_str());
 
-		szImageFile = szWWWFolder + "/images/" + szTypeImage + ((szStatus == "Off") ? "off" : "on") + ".png";
+		szImageFile = ImageFile(szTypeImage + ((szStatus == "Off") ? "off" : "on") + ".png");
 		if (file_exist(szImageFile.c_str()))
 		{
 			//			_log.Log(LOG_NORM, "Icon file to be used: %s", szImageFile.c_str());
@@ -196,7 +197,7 @@ std::string CNotificationKodi::GetIconFile(const std::string& ExtraData)
 		}
 		//		_log.Log(LOG_NORM, "File does not exist:  %s", szImageFile.c_str());
 
-		szImageFile = szWWWFolder + "/images/" + szTypeImage + ".png";
+		szImageFile = ImageFile(szTypeImage + ".png");
 		if (file_exist(szImageFile.c_str()))
 		{
 			//			_log.Log(LOG_NORM, "Icon file to be used: %s", szImageFile.c_str());
@@ -206,7 +207,7 @@ std::string CNotificationKodi::GetIconFile(const std::string& ExtraData)
 	}
 
 	// Image of last resort is the logo
-	szImageFile = szWWWFolder + "/images/logo.png";
+	szImageFile = ImageFile("logo.png");
 	if (!file_exist(szImageFile.c_str()))
 	{
 		_log.Log(LOG_ERROR, "Logo image file does not exist: %s", szImageFile.c_str());
