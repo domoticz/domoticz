@@ -225,6 +225,7 @@ define(['app', 'components/rgbw-picker/RgbwPicker', 'timers/factories'], functio
                     vm.timerSettings.date = timer.Date.replace(/-/g, '/');
                     vm.timerSettings.days = timer.Days;
                     vm.timerSettings.mday = timer.MDay;
+                    vm.timerSettings.month = timer.Month || 1;
                     vm.timerSettings.weekday = Math.log(parseInt(timer.Days)) / Math.log(2);
                     vm.timerSettings.occurence = timer.Occurence;
 
