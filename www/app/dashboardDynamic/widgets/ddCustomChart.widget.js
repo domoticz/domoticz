@@ -23,7 +23,7 @@ define([
         var sub  = device.SubType || '';
         var stv  = device.SwitchTypeVal;
 
-        if (type === 'Wind')  { return { sensor: 'wind',    field: function(d){ return d.sp; },  unit: device.WindSign || 'm/s', weekApi: true }; }
+        if (type === 'Wind')  { return { sensor: 'wind',    field: function(d){ return d.sp; },  unit: ($.myglobals && $.myglobals.windsign) || 'm/s', weekApi: true }; }
         if (type === 'Rain')  { return { sensor: 'rain',    field: function(d){ return d.mm; },  unit: 'mm', weekApi: true }; }
         if (type === 'UV')    { return { sensor: 'uv',      field: function(d){ return d.uvi; }, unit: 'UVI', weekApi: true }; }
         if (type === 'Lux' || sub === 'Lux') { return { sensor: 'counter', field: function(d){ return d.lux !== undefined ? d.lux : d.lux_avg; }, unit: 'lux', weekApi: true }; }

@@ -26,9 +26,10 @@ define([
     var WIND_DIRECTIONS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
                            'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
-    // Beaufort scale thresholds in m/s (internal Domoticz wind unit)
-    // The API returns speed in the device's configured unit; we use the numeric
-    // value as-is and annotate the tooltip with a Beaufort description.
+    function windUnit() {
+        return ($.myglobals && $.myglobals.windsign) || 'm/s';
+    }
+
     var BEAUFORT_LABELS = [
         'Calm',           // 0
         'Light Air',      // 1
@@ -276,7 +277,7 @@ define([
                         max:    Date.now()
                     };
                     opts.yAxis = {
-                        title:  { text: 'm/s', style: { fontSize: '10px' } },
+                        title:  { text: windUnit(), style: { fontSize: '10px' } },
                         labels: { style: { fontSize: '10px' } },
                         min:    0
                     };
@@ -285,11 +286,14 @@ define([
                         xDateFormat: '%a %d %b %H:%M',
                         formatter: function() {
                             var chartTime = this.points[0].series.chart.time;
+                            var unit = windUnit();
+                            var scale = ($.myglobals && $.myglobals.windscale) || 1;
                             var s = '<b>' + chartTime.dateFormat('%a %d %b %H:%M', this.x) + '</b>';
                             this.points.forEach(function(pt) {
-                                var bf = beaufortFromMs(pt.y);
+                                // The graph returns the configured unit, or the Beaufort number itself.
+                                var bf = unit === 'bf' ? pt.y : beaufortFromMs(Math.round(pt.y * 10 / scale) / 10);
                                 s += '<br><span style="color:' + pt.color + '">\u25CF</span> ' +
-                                     pt.series.name + ': <b>' + pt.y.toFixed(1) + ' m/s</b>' +
+                                     pt.series.name + ': <b>' + pt.y.toFixed(1) + ' ' + unit + '</b>' +
                                      ' (Bft ' + bf + ' \u2014 ' + BEAUFORT_LABELS[bf] + ')';
                             });
                             return s;
@@ -459,7 +463,7 @@ define([
                     };
                     opts.xAxis = {
                         categories: categories,
-                        title:      { text: 'Wind Speed (m/s)', style: { fontSize: '10px' } },
+                        title:      { text: 'Wind Speed (' + windUnit() + ')', style: { fontSize: '10px' } },
                         crosshair:  true,
                         labels:     { style: { fontSize: '10px' } }
                     };
@@ -524,13 +528,13 @@ define([
                         labels: { style: { fontSize: '10px' } }
                     };
                     opts.yAxis = {
-                        title:  { text: 'm/s', style: { fontSize: '10px' } },
+                        title:  { text: windUnit(), style: { fontSize: '10px' } },
                         labels: { style: { fontSize: '10px' } },
                         min:    0
                     };
                     opts.tooltip = {
                         shared:        true,
-                        valueSuffix:   ' m/s',
+                        valueSuffix:   ' ' + windUnit(),
                         valueDecimals: 1,
                         xDateFormat:   chartType === 'year' ? '%b %Y' : '%a %d %b'
                     };
