@@ -134,6 +134,7 @@ class BasePlugin:
         self.import_running = False
         self.import_progress = 0
         self.import_wanted = False
+        self.import_retry_at = 0
         self.snapshot_due = False
         self.state_needs_history = False
         self.connected_alert = False
@@ -163,6 +164,8 @@ class BasePlugin:
         for charger_id in list(self.state.get("chargers", {})):
             self._ensure_charger_devices(self.state["chargers"][charger_id])
         self.import_wanted = (not self.state.get("import_done")) and _bool("ImportHistory")
+        if self._history_ready() and not self.state.get("import_done"):
+            self.state_needs_history = True  # import switched off: fill the counters from the cached sessions
         self.thread = threading.Thread(target=self._worker, name="JouloWorker", daemon=True)
         self.thread.start()
         self.log("Joulo %s started (hardware %s)" % (VERSION, self.hwid))
@@ -176,9 +179,15 @@ class BasePlugin:
         self._remove_page()
         self.log("Joulo stopped")
 
+    def _history_ready(self):
+        # with ImportHistory off there is no import to wait for: the counters follow the sessions as they arrive
+        if self.state.get("import_done"):
+            return True
+        return not _bool("ImportHistory") and not self.import_wanted and not self.import_running
+
     def onHeartbeat(self):
         self._drain_results()
-        if self.state_needs_history and self.state.get("import_done"):
+        if self.state_needs_history and self._history_ready():
             self.state_needs_history = False
             self._queue_history()
         self._schedule()
@@ -244,7 +253,7 @@ class BasePlugin:
             due["chargers"] = now + _int("ChargerPoll", 60)
 
         if now >= due.get("sessions", 0):
-            full = self.import_wanted and not self.state.get("import_done")
+            full = self.import_wanted and not self.state.get("import_done") and now >= self.import_retry_at
             if self._enqueue("sessions", full=full):
                 if full:
                     self.import_running = True
@@ -279,6 +288,10 @@ class BasePlugin:
                 getattr(self, "_on_" + name)(args, result)
             except Exception as exc:  # noqa: BLE001
                 Domoticz.Error("Joulo: failed to process %s: %r" % (name, exc))
+                if name == "sessions" and args.get("full"):
+                    self.import_running = False
+                    self.import_wanted = True
+                    self.import_retry_at = time.time() + 600
 
     def _mark_ok(self):
         self.last_ok = time.time()
@@ -291,7 +304,8 @@ class BasePlugin:
     def _handle_error(self, name, args, err):
         if name == "sessions" and args.get("full"):
             self.import_running = False
-            self.import_wanted = False
+            self.import_wanted = True  # the counters wait for it; retried later, normal session polls run meanwhile
+            self.import_retry_at = time.time() + 600
         text = str(err)
         status = getattr(err, "status", 0)
         self.connected_alert = False
@@ -336,7 +350,7 @@ class BasePlugin:
             self.import_running = False
             self.log("Joulo: imported %d sessions" % len(sessions))
             changed = {"all"}
-        if self.state.get("import_done") and changed:
+        if self._history_ready() and changed:
             self._queue_history()
         self.dirty = True
         self.snapshot_due = True
@@ -642,7 +656,7 @@ class BasePlugin:
             "estimate": self.state.get("estimate"), "ere": self.ere, "energy": self.energy,
             "settings": {"allow_control": _bool("AllowControl"), "allow_restart": _bool("AllowControl") and _bool("AllowRestart")},
             "setup": {"token_set": bool(Parameters.get("ApiToken")), "connected": bool(self.last_ok) and not self.api_error,
-                      "import_done": bool(self.state.get("import_done")), "import_running": self.import_running,
+                      "import_done": self._history_ready(), "import_running": self.import_running,
                       "import_sessions": self.import_progress, "writes_pending": len(self.pending)},
             "error": self.api_error,
         })
@@ -663,9 +677,11 @@ class BasePlugin:
         elif cmd == "refresh":
             self.next_run = {}
             self.backoff_until = 0
+            self.import_retry_at = 0
             self.auth_failed = False
             self._send({"type": "ack", "cmd": cmd})
         elif cmd == "import":
+            self.import_retry_at = 0
             self.state["import_done"] = False
             self.state["written"] = {}  # an explicit import rewrites every day, whatever is in the database now
             self.pending.clear()

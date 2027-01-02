@@ -1037,6 +1037,10 @@ static void HandleGraphDay_Counter_Meter(
 		int64_t ulFirstValue = 0;
 		int64_t ulLastValue = 0;
 		std::string LastDateTime;
+		// The epoch (s) of the start of the local hour a row belongs to, so the hourly bars have an exact time
+		// like the instant rows: the local "d" string is read in the time zone of the browser, not of the server
+		std::string PrevDateTimeHour;
+		int64_t PrevHourStart = 0;
 
 		if (!result.empty())
 		{
@@ -1048,6 +1052,9 @@ static void HandleGraphDay_Counter_Meter(
 				{
 					// bars / hour
 					std::string actDateTimeHour = sd[2].substr(0, 13);
+					int64_t actHourStart = 0;
+					if ((sd[2].size() >= 19) && !sd.back().empty())
+						actHourStart = std::stoll(sd.back()) - (atoi(sd[2].substr(14, 2).c_str()) * 60 + atoi(sd[2].substr(17, 2).c_str()));
 					int64_t actValue = std::stoll(sd[0]); // actual energy value
 
 					ulLastValue = actValue;
@@ -1069,6 +1076,13 @@ static void HandleGraphDay_Counter_Meter(
 							// root["result"][ii]["d"] = LastDateTime + (method == 1 ? ":30" : ":00");
 							//^^ not necessarily bad, but is currently inconsistent with all other day graphs
 							root["result"][ii]["d"] = LastDateTime + ":00";
+							if (method == 1)
+							{
+								// the closed hour is the one of the previous row, or of this row at the last one
+								const int64_t hourStart = (PrevDateTimeHour == LastDateTime) ? PrevHourStart : actHourStart;
+								if (hourStart != 0)
+									root["result"][ii]["ts"] = static_cast<Json::Int64>(hourStart) * 1000;
+							}
 
 							int64_t ulTotalValue = ulLastValue - ulFirstValue;
 							if (ulTotalValue == 0)
@@ -1114,6 +1128,8 @@ static void HandleGraphDay_Counter_Meter(
 						bHaveFirstRealValue = true;
 						ulFirstRealValue = ulLastValue;
 					}
+					PrevDateTimeHour = actDateTimeHour;
+					PrevHourStart = actHourStart;
 				}
 
 				if (method == 1)

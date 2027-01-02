@@ -1,4 +1,8 @@
 Version 2027.xxxx
+- Fixed: Charts, the hourly energy bars of the combined day graph of an energy meter stay in line with the power line when the browser is in another time zone than the server
+- Fixed: EpexPredictor, the cheap period switch goes Off when there is no longer a price for the current time, also after a restart while the price server cannot be reached, instead of staying On
+- Fixed: Joulo, the charger energy, ERE credits and ERE yield are also updated when 'Import history on first start' is off, and a first import that failed is tried again
+- Fixed: MQTT Auto Discovery, after a kWh counter restarted and then returned to its old value, a retained value that arrives again when Domoticz reconnects no longer adds the old total a second time, which left a permanent jump in the total
 Version 2027.1 (January 1st 2027)
 - Added: Blockly, Math, Text and Lists blocks can be used in event conditions, for example to round a value, compare the length of a text or check whether a list is empty; an event with an empty input is refused when saving instead of generating invalid Lua (#7071)
 - Added: Dashboard Dynamic, Quick Stat now shows today's value next to the total for counter devices (#7146)

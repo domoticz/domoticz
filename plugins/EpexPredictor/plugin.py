@@ -103,6 +103,7 @@ import epex_ledger  # noqa: E402
 import epex_logic  # noqa: E402
 
 VERSION = "1.0.0"
+NO_PRICE_GRACE_SECONDS = 900  # without any price this long after a start, the cheap period switch goes Off
 PAGE_NAME = "EpexPredictor.html"
 DEVICE_ID = "EPEX"
 
@@ -148,6 +149,7 @@ class BasePlugin:
         self.error = ""
         self.connected = False
         self.last_key = None
+        self.started_at = time.time()
         self.debug = False
         self.hwid = "0"
         self.snapshot_due = False
@@ -204,6 +206,7 @@ class BasePlugin:
                 Domoticz.Error("EPEX Predictor: cannot save %s: %r" % (self._ledger_path(), exc))
         self.stopping = False
         self.inflight = False
+        self.started_at = time.time()
         self.next_fetch = 0
         self.jobs = queue.Queue()
         self.results = queue.Queue()
@@ -478,6 +481,10 @@ class BasePlugin:
 
     def _update_devices(self):
         if not self.slots:
+            # right after a start the prices are still being fetched, keep the switch as it was; when they do not
+            # arrive for a while the switch must not stay On on old information
+            if time.time() - self.started_at > NO_PRICE_GRACE_SECONDS:
+                self._write_unit(U_CHEAP_ON, 0, "Off")
             return
         now = self._now()
         st = self.state(now)
@@ -488,6 +495,10 @@ class BasePlugin:
         if self.last_key is not None:
             self.snapshot_due = True  # a new slot started
         self.last_key = key
+        cheap = st["cheap"]
+        # written before anything can return early: without a price or a window the switch must go Off
+        active = bool(cheap and cheap["active"])
+        self._write_unit(U_CHEAP_ON, 1 if active else 0, "On" if active else "Off")
         if st["now"] is None:
             self._write_unit(U_ALERT, 3, "No price for the current time, the server data is outdated")
             return
@@ -500,11 +511,9 @@ class BasePlugin:
             self._write_unit(U_MAX, 0, self._fmt(st["today"]["max"]))
         if st["tomorrow"] and st["tomorrow"]["complete"]:
             self._write_unit(U_TOMORROW, 0, self._fmt(st["tomorrow"]["avg"]))
-        cheap = st["cheap"]
         if cheap:
             self._write_unit(U_CHEAP, 0, "%s - %s (avg %s %s)" % (cheap["start"].strftime("%a %H:%M"), cheap["end"].strftime("%H:%M"),
                                                                   self._fmt(cheap["avg"]), self.unit_label))
-            self._write_unit(U_CHEAP_ON, 1 if cheap["active"] else 0, "On" if cheap["active"] else "Off")
         if st["level"]:
             label, _ = st["level"]
             self._write_unit(U_LEVEL, epex_logic.LEVEL_ALERT[label], label)

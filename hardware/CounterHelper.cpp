@@ -220,12 +220,34 @@ bool CounterHelper::IsReset(const double mtotal) const
 	return (mtotal >= 0) && (mtotal < previousReading / 2);
 }
 
+// A reset that was confirmed shortly ago is undone when the old counter value turns up again. A replayed
+// (retained) reading can be that value too, so it is checked for both kinds of reading.
+void CounterHelper::TryUndoReset(const double mtotal)
+{
+	if (m_bCanUndoReset && (mytime(nullptr) - m_resetTime > COUNTER_RESTORE_WINDOW_SECONDS))
+		m_bCanUndoReset = false;
+	if (m_bCanUndoReset
+		&& (m_previousValue < m_valueBeforeReset / 2)
+		&& (mtotal >= m_valueBeforeReset - COUNTER_RESET_TOLERANCE_KWH)
+		&& (mtotal <= m_valueBeforeReset + COUNTER_RESTORE_MARGIN_KWH))
+	{
+		// not a reset after all: continue from the total we have, never below it
+		m_CounterOffset = std::max(m_offsetBeforeReset, m_nLastCounterValue - mtotal);
+		m_bCanUndoReset = false;
+		m_bPendingReset = false;
+		_log.Log(LOG_STATUS, "CounterHelper: Device %d (%s): counter is back at %.3f kWh, undoing the reset", m_DeviceIdx, m_DeviceName.c_str(), mtotal);
+		StoreOffset();
+	}
+}
+
 double CounterHelper::PeekTotalCounter(CDomoticzHardwareBase* pHardwareBase, const std::string& szDeviceID, const uint8_t Unit, const double mtotal)
 {
 	if (pHardwareBase == nullptr)
 		return 0;
 	if (!m_bInitialized)
 		Init(pHardwareBase, szDeviceID, Unit);
+	if (mtotal != 0)
+		TryUndoReset(mtotal);
 	const double rTotal = m_CounterOffset + mtotal;
 	if ((mtotal == 0) || IsReset(mtotal))
 		return m_nLastCounterValue;
@@ -263,20 +285,7 @@ double CounterHelper::CheckTotalCounter(const double mtotal, bool& bLooped)
 		}
 	}
 
-	if (m_bCanUndoReset && (mytime(nullptr) - m_resetTime > COUNTER_RESTORE_WINDOW_SECONDS))
-		m_bCanUndoReset = false;
-	if (m_bCanUndoReset
-		&& (m_previousValue < m_valueBeforeReset / 2)
-		&& (mtotal >= m_valueBeforeReset - COUNTER_RESET_TOLERANCE_KWH)
-		&& (mtotal <= m_valueBeforeReset + COUNTER_RESTORE_MARGIN_KWH))
-	{
-		// not a reset after all: continue from the total we have, never below it
-		m_CounterOffset = std::max(m_offsetBeforeReset, m_nLastCounterValue - mtotal);
-		m_bCanUndoReset = false;
-		m_bPendingReset = false;
-		_log.Log(LOG_STATUS, "CounterHelper: Device %d (%s): counter is back at %.3f kWh, undoing the reset", m_DeviceIdx, m_DeviceName.c_str(), mtotal);
-		StoreOffset();
-	}
+	TryUndoReset(mtotal);
 	m_previousValue = mtotal;
 
 	double rTotal = m_CounterOffset + mtotal;

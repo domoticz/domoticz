@@ -28,6 +28,7 @@ private:
 	void InitInt();
 	void StoreOffset();
 	bool IsReset(const double mtotal) const;
+	void TryUndoReset(const double mtotal);
 	double CheckTotalCounter(const double mtotal, bool &bLooped);
 
 	bool m_bInitialized = false;
