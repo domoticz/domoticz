@@ -3564,6 +3564,11 @@ namespace http
 					urights = static_cast<int>(m_users[iUser].userrights);
 					_log.Log(LOG_STATUS, "User: %s initiated a Thermostat State change command", m_users[iUser].Username.c_str());
 				}
+				else
+				{
+					// Synthetic users (access tokens "at:<id>") are not in m_users: use the rights of the session, never more
+					urights = (session.rights >= URIGHTS_VIEWER && session.rights <= URIGHTS_ADMIN) ? static_cast<int>(session.rights) : 0;
+				}
 			}
 			if (urights < 1)
 				return;
@@ -5336,6 +5341,11 @@ namespace http
 				if (iUser != -1)
 				{
 					urights = static_cast<int>(m_users[iUser].userrights);
+				}
+				else
+				{
+					// Synthetic users (access tokens "at:<id>") are not in m_users: use the rights of the session, never more
+					urights = (session.rights >= URIGHTS_VIEWER && session.rights <= URIGHTS_ADMIN) ? static_cast<int>(session.rights) : 0;
 				}
 			}
 			if (urights < 1)
