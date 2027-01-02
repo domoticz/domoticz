@@ -621,8 +621,8 @@ define([
                         var u1 = [], u2 = [], r1 = [], r2 = [];
                         data.forEach(function(d) {
                             var ts = parseDateLocal(d.d);
-                            u1.push([ts, parseFloat(d.v1) || null]);
-                            u2.push([ts, parseFloat(d.v2) || null]);
+                            u1.push([ts, isNaN(parseFloat(d.v1)) ? null : parseFloat(d.v1)]);
+                            u2.push([ts, isNaN(parseFloat(d.v2)) ? null : parseFloat(d.v2)]);
                             if (delivered) {
                                 r1.push([ts, Math.abs(parseFloat(d.r1)) || null]);
                                 r2.push([ts, Math.abs(parseFloat(d.r2)) || null]);
