@@ -1,6 +1,7 @@
 Version 2027.xxxx
 - Fixed: Access tokens, a token with read-only (Viewer) rights can no longer change a thermostat setpoint or state
 - Fixed: Charts, the hourly energy bars of the combined day graph of an energy meter stay in line with the power line when the browser is in another time zone than the server
+- Fixed: Enever, the new gas price of the day is used from about 06:10 instead of 07:00 (#7288)
 - Fixed: EpexPredictor, the cheap period switch goes Off when there is no longer a price for the current time, also after a restart while the price server cannot be reached, instead of staying On
 - Fixed: Joulo, the charger energy, ERE credits and ERE yield are also updated when 'Import history on first start' is off, and a first import that failed is tried again
 - Fixed: MQTT Auto Discovery, after a kWh counter restarted and then returned to its old value, a retained value that arrives again when Domoticz reconnects no longer adds the old total a second time, which left a permanent jump in the total

@@ -22,7 +22,8 @@ static const HTTPClient::CloudHosts s_CloudHosts{ "enever.nl" };
 //See https://enever.nl/prijzenfeeds
 //We are able to do 5 requests per day, so we need to cache the results!
 //New Electricity prices are available at 15:00 (but to be safe it is better to get them later... at 16:00)
-//New Gas prices are available at 06:00 (but to be safe it is better to get them later ... at 07:00)
+//New Gas prices are available at 06:00 (but to be safe we get them a bit later, and again at 07:00 when they were not there yet)
+#define ENEVER_GAS_MINUTE 10
 
 
 #ifdef _DEBUG
@@ -172,6 +173,7 @@ void Enever::Do_Work()
 	Log(LOG_STATUS, "Worker started...");
 
 	int last_hour = -1;
+	int last_gas_mday = -1;
 
 	int sec_counter = 0;
 
@@ -187,6 +189,8 @@ void Enever::Do_Work()
 		struct tm ltime;
 		localtime_r(&atime, &ltime);
 
+		const bool bIsGasTime = (ltime.tm_hour == 6) && (ltime.tm_min >= ENEVER_GAS_MINUTE);
+
 		if (
 			(ltime.tm_hour != last_hour)
 			|| (last_hour == -1)
@@ -200,21 +204,29 @@ void Enever::Do_Work()
 				if (GetPriceElectricity_Tomorrow())
 					parseElectricity(m_szCurrentElectricityPrices_Tomorrow, false);
 			}
-			if (
-				(ltime.tm_hour == 6)
-				|| (ltime.tm_hour == 7)
-				)
+			if (ltime.tm_hour == 7)
 			{
 				GetPriceGas(true);
 			}
 			else
+			{
 				GetPriceGas(last_hour == -1);
+				if ((last_hour == -1) && bIsGasTime)
+					last_gas_mday = ltime.tm_mday;
+			}
 
 			GetPriceElectricity();
 
 			ActualizePrices();
 
 			last_hour = ltime.tm_hour;
+		}
+
+		if (bIsGasTime && (ltime.tm_mday != last_gas_mday))
+		{
+			last_gas_mday = ltime.tm_mday;
+			if (GetPriceGas(true))
+				parseGas();
 		}
 	}
 	Log(LOG_STATUS, "Worker stopped...");
