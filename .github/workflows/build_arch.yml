@@ -154,6 +154,7 @@ jobs:
           export PATH=/usr/local/bin:$PATH;
           cd /build/src
           chown -R $(whoami): /build/src || true
+          git config --global --add safe.directory /build/src
           cmake -DCMAKE_BUILD_TYPE=Release CMakeLists.txt
           make
 
